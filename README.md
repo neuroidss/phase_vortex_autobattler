@@ -98,8 +98,8 @@ Traditional Python loops over game entities calling `.item()` or `grid_sample()`
 
 ### Installation
 ```bash
-git clone https://github.com/your-username/exocortex-phase-vortex.git
-cd exocortex-phase-vortex
+git clone https://github.com/neuroidss/phase_vortex_autobattler.git
+cd phase_vortex_autobattler
 pip install torch pygame numpy
 ```
 
