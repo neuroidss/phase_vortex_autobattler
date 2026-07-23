@@ -9,7 +9,7 @@ An experimental **Substrate-Native Tactical Auto-Battler** powered by non-linear
 
 Unlike traditional game AI that relies on CPU-side state machines (`if/else`), pathfinding trees, or discrete state loops, **the artificial intelligence in this engine is a self-sustaining physical process evaluated directly on the GPU**. The 2D fluid medium acts as a continuous cortical surface, and the 16-node softbody actors (modeling 26mm FreeEEG16-alpha2 micro-electrode arrays) behave as physical probes and effectors guided by tensor field gradients.
 
-[bot vs bot](https://drive.google.com/file/d/1zJkSrAr1njhXEEWBIlVXkfURMTW32k3Y/view)
+[bot vs bot](https://drive.google.com/file/d/1vfLzEZzu9t_BaAbBm9M5Unkwvk7KsAzc/view)
 
 ---
 
