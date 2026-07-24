@@ -38,7 +38,7 @@ The traditional CPU AI loop is completely eliminated. AI movement and decision-m
 * **Emission (Writing to the Field):** Actors physically write their health distress into the **Theta band (4–8 Hz)** and their threat/power into the **Gamma band (60–100 Hz)** across a 2D tensor grid ($128 \times 128$).
 * **Tensor Gravity & Diffusion:** Fast GPU pooling (`F.avg_pool2d`) diffuses the spectral energy across space. Spatial gradients ($\nabla \Psi$) are calculated in parallel via PyTorch tensor operations.
 * **Affinity Matrix:** Each character class (Tank, Mage, Fighter, Healer) possesses a class-specific **Affinity Weight Matrix**. The steering vector is computed directly as the dot product of the class affinity matrix and the local physical field gradients:
-$$\vec{F}_{\text{steer}} = w_{\gamma} \nabla \Psi_{\text{gamma}} + w_{\theta} \nabla \Psi_{\text{theta}} + w_{\alpha} \nabla \Psi_{\text{alpha}} + w_{\text{fluid}} \vec{u}$$
+$$\vec{F}\_{\text{steer}} = w\_{\gamma} \nabla \Psi\_{\text{gamma}} + w\_{\theta} \nabla \Psi\_{\text{theta}} + w\_{\alpha} \nabla \Psi\_{\text{alpha}} + w\_{\text{fluid}} \vec{u}$$
 
 ### 2. Working Memory 2.0 & Laminar Rhythms
 Based on the framework proposed by **Miller et al. (2018)**:
