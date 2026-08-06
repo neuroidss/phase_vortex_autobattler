@@ -1,286 +1,298 @@
+# ai_tactics.py
 import math
-import numpy as np
 import torch
 import torch.nn.functional as F
 from config import (
-    WEAPON_CONFIGS, CREATURE_CONFIGS, COMBAT_BALANCE_CONFIG, FEIGENBAUM_DELTA,
-    L_SUP, L_DEEP, B_HGAM, B_THETA, B_ALPHA
+    WEAPON_CONFIGS, COMBAT_BALANCE_CONFIG, CREATURE_CONFIGS,
+    L_SUP, L_DEEP, B_HGAM, B_THETA, B_ALPHA, ARENA_WIDTH, HEIGHT, COMPUTE_RES, DEVICE
 )
 
-def process_substrate_ai(actors, psi, u, v, dt, arena_w, arena_h, res, device):
-    """
-    Fully Vectorized Substrate-Native AI.
-    Calculates field diffusion, gradients, and targets in single GPU passes.
-    Zero Python loops for grid math.
-    """
-    Re, Im = psi[0, :, 0], psi[0, :, 1]
-    Amp = torch.sqrt(Re**2 + Im**2 + 1e-8)
+from tactics_math import WEAPON_SIG, DX_STENCIL, DY_STENCIL, FLAT_STENCIL_OFFSETS, STENCIL_GAUSS_WEIGHTS, get_global_gradients
+from tactics_bci import apply_manual_override, inject_bci_jets
+from squad_prediction import predict_squad_matchup
 
-    # 1. FAST GLOBAL BLUR (Tensor Chemotaxis)
-    # Быстрое размытие полей для "запаха" на всей арене без циклов
-    def diffuse(field):
-        f = field.view(2, 1, res, res)
-        for _ in range(3): # 3 итерации размытия 9x9
-            f = F.avg_pool2d(f, kernel_size=9, stride=1, padding=4)
-        return f.view(2, res, res)
-
-    Gam_blur = diffuse(Amp[L_SUP, B_HGAM])
-    The_blur = diffuse(Amp[L_DEEP, B_THETA])
-    Alp_blur = diffuse(Amp[L_DEEP, B_ALPHA])
-
-    # 2. GRADIENTS
-    def get_grad(f):
-        gy, gx = torch.gradient(f, dim=(1, 2))
-        mag = torch.sqrt(gx**2 + gy**2) + 1e-5
-        return gx/mag, gy/mag # Нормализованный вектор градиента
-
-    gx_Gam, gy_Gam = get_grad(Gam_blur)
-    gx_The, gy_The = get_grad(The_blur)
-    gx_Alp, gy_Alp = get_grad(Alp_blur)
-
-    active = [a for a in actors if not a.is_dead]
-    if not active: return []
+def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=None, ai_assist=False):
+    N = arena.N
+    valid_mask = ~arena.is_dead
     
-    # Сборка позиций в один GPU-тензор
-    pos_t = torch.stack([a.pos for a in active])
-    uv = (pos_t / torch.tensor([arena_w, arena_h], device=device)) * 2.0 - 1.0
-    uv_grid = uv.view(1, -1, 1, 2) # [1, N, 1, 2]
+    player_mask = torch.zeros(N, dtype=torch.bool, device=DEVICE)
+    if N > 0:
+        player_mask[0] = getattr(arena.actors[0], 'is_player', False)
+
+    active_w_type = arena.w_type.clone()
+    gx_g0, gy_g0, gx_g1, gy_g1, gx_t0, gy_t0, gx_t1, gy_t1 = get_global_gradients(arena.psi)
+
+    # 1. TARGET TRACKING FOR BOTS
+    com_flat = torch.nan_to_num(arena.node_pos.mean(dim=1), nan=400.0)
+    dist_mat = torch.cdist(com_flat, com_flat)
+    valid_pairs = valid_mask.unsqueeze(1) & valid_mask.unsqueeze(0)
     
-    # 3. BATCHED SAMPLING (Один вызов C++ для всех слаймов!)
-    u_s = F.grid_sample(u, uv_grid, align_corners=True).view(-1)
-    v_s = F.grid_sample(v, uv_grid, align_corners=True).view(-1)
+    is_enemy_pair = (arena.team.unsqueeze(1) != arena.team.unsqueeze(0)) & valid_pairs
+    is_ally_pair  = (arena.team.unsqueeze(1) == arena.team.unsqueeze(0)) & valid_pairs
+    is_ally_pair.fill_diagonal_(False)
+
+    search_enemy_dists = dist_mat.masked_fill(~is_enemy_pair, float('inf'))
+    search_ally_dists  = dist_mat.masked_fill(~is_ally_pair, float('inf'))
+    min_enemy_dists, enemy_target_idx = search_enemy_dists.min(dim=1)
     
-    gx_Gam_0 = F.grid_sample(gx_Gam[0].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
-    gy_Gam_0 = F.grid_sample(gy_Gam[0].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
-    gx_The_0 = F.grid_sample(gx_The[0].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
-    gy_The_0 = F.grid_sample(gy_The[0].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
-    gx_Alp_0 = F.grid_sample(gx_Alp[0].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
-    gy_Alp_0 = F.grid_sample(gy_Alp[0].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
+    ally_hp_weight = arena.hp.unsqueeze(0).expand(N, -1) * 300.0
+    search_ally_scores = search_ally_dists + ally_hp_weight
+    min_ally_scores, ally_target_idx = search_ally_scores.min(dim=1)
+
+    is_healer = (active_w_type == 4)
+    target_idx = torch.where(is_healer, ally_target_idx, enemy_target_idx)
+    target_com = com_flat[target_idx].clone()
+
+    arena.target_pos_cache = target_com
+    dir_to_target = F.normalize(target_com - com_flat + 1e-5, dim=1)
+    min_dists = torch.norm(target_com - com_flat, dim=1)
+
+    # 2. AI STEERING CALCULATION
+    too_far = min_dists > arena.eng_range
+    too_close = min_dists < arena.min_range
+    is_melee = (active_w_type == 0) | (active_w_type == 3)
+    is_skirmish = (active_w_type == 5)
+    is_actively_streaming_mask = (arena.channel_timer > 0.0)
+
+    far_weight = torch.tensor(2.5, device=DEVICE)
+    close_weight = torch.where(is_melee, torch.tensor(0.5, device=DEVICE), torch.tensor(-3.0, device=DEVICE))
+    sweet_weight = torch.where(is_melee, torch.tensor(1.5, device=DEVICE), torch.where(is_skirmish, torch.tensor(-0.8, device=DEVICE), torch.tensor(0.0, device=DEVICE))) 
+
+    advance_weight = torch.where(too_far.unsqueeze(1), far_weight, torch.where(too_close.unsqueeze(1), close_weight.unsqueeze(1), sweet_weight.unsqueeze(1)))
+    advance_weight = torch.where(is_actively_streaming_mask.unsqueeze(1) & (~is_melee).unsqueeze(1), torch.tensor(-0.3, device=DEVICE), advance_weight)
+
+    pos_i = arena.node_pos[:, arena.edge_i, :] 
+    pos_j = arena.node_pos[:, arena.edge_j, :] 
+    mid_pos = (pos_i + pos_j) / 2.0            
+    edge_vec = pos_j - pos_i
+    edge_len = torch.norm(edge_vec, dim=2) + 1e-5
+    normal_x = -edge_vec[:, :, 1] / edge_len
+    normal_y =  edge_vec[:, :, 0] / edge_len
     
-    gx_Gam_1 = F.grid_sample(gx_Gam[1].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
-    gy_Gam_1 = F.grid_sample(gy_Gam[1].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
-    gx_The_1 = F.grid_sample(gx_The[1].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
-    gy_The_1 = F.grid_sample(gy_The[1].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
-    gx_Alp_1 = F.grid_sample(gx_Alp[1].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
-    gy_Alp_1 = F.grid_sample(gy_Alp[1].view(1,1,res,res), uv_grid, align_corners=True).view(-1)
+    mid_pos_flat = mid_pos.reshape(N * 120, 2)
+    edge_uv = (mid_pos_flat / torch.tensor([ARENA_WIDTH, HEIGHT], device=DEVICE)) * 2.0 - 1.0
+    edge_uv_4d = edge_uv.reshape(1, 1, N * 120, 2).clamp(-1.0, 1.0)
+    is_t0 = (arena.team == 0).reshape(N, 1).expand(N, 120).reshape(N * 120)
+    
+    samp_gx = torch.where(is_t0, F.grid_sample(gx_g1, edge_uv_4d, align_corners=True).reshape(N*120), F.grid_sample(gx_g0, edge_uv_4d, align_corners=True).reshape(N*120)).reshape(N, 120)
+    samp_gy = torch.where(is_t0, F.grid_sample(gy_g1, edge_uv_4d, align_corners=True).reshape(N*120), F.grid_sample(gy_g0, edge_uv_4d, align_corners=True).reshape(N*120)).reshape(N, 120)
 
-    # 4. МАТРИЦА РАССТОЯНИЙ (Batch Tactical Distance)
-    dists = torch.cdist(pos_t, pos_t)
-    t0_mask = torch.tensor([a.team == 0 for a in active], device=device)
-    t1_mask = ~t0_mask
+    vis_dir_x = dir_to_target[:, 0:1].expand(N, 120)
+    vis_dir_y = dir_to_target[:, 1:2].expand(N, 120)
+    
+    if player_mask.any() and not ai_assist:
+        advance_weight[0] = 0.0
 
-    actions_to_cast = []
+    edge_steer_x = vis_dir_x * advance_weight
+    edge_steer_y = vis_dir_y * advance_weight
+    
+    non_healer_mask = (~is_healer).unsqueeze(1).float()
+    if player_mask.any() and not ai_assist:
+        non_healer_mask[0] = 0.0
 
-    for i, act in enumerate(active):
-        if act.channel_duration > 0:
-            act.channel_duration -= dt
-            actions_to_cast.append(act)
-            act.current_action = "[CHANNELING]"
-            act.pin_pos[:, 0] += act.intent_dir[0] * 5.0 * dt
-            act.pin_pos[:, 1] += act.intent_dir[1] * 5.0 * dt
-            continue
+    edge_steer_x -= samp_gx * 2.5 * non_healer_mask
+    edge_steer_y -= samp_gy * 2.5 * non_healer_mask
+    
+    norm_x = (com_flat[:, 0:1] / ARENA_WIDTH) * 2.0 - 1.0
+    norm_y = (com_flat[:, 1:2] / HEIGHT) * 2.0 - 1.0
+    
+    bot_wall_mask = torch.ones(N, 1, device=DEVICE)
+    if player_mask.any() and not ai_assist:
+        bot_wall_mask[0] = 0.0
 
-        my_t = act.team
+    edge_steer_x += -(norm_x ** 3).expand(N, 120) * 5.0 * bot_wall_mask
+    edge_steer_y += -(norm_y ** 3).expand(N, 120) * 5.0 * bot_wall_mask
 
-        # Считываем градиенты полей из пре-вычисленного батча
-        if my_t == 0:
-            ggx_en, ggy_en = gx_Gam_1[i].item(), gy_Gam_1[i].item()
-            gtx_en, gty_en = gx_The_1[i].item(), gy_The_1[i].item()
-            gtx_al, gty_al = gx_The_0[i].item(), gy_The_0[i].item()
-            gax_al, gay_al = gx_Alp_0[i].item(), gy_Alp_0[i].item()
-        else:
-            ggx_en, ggy_en = gx_Gam_0[i].item(), gy_Gam_0[i].item()
-            gtx_en, gty_en = gx_The_0[i].item(), gy_The_0[i].item()
-            gtx_al, gty_al = gx_The_1[i].item(), gy_The_1[i].item()
-            gax_al, gay_al = gx_Alp_1[i].item(), gy_Alp_1[i].item()
+    too_close_ally = search_ally_dists < 55.0
+    if too_close_ally.any():
+        overlap = F.relu(55.0 - search_ally_dists) * is_ally_pair.float()
+        dirs_ally = (com_flat.unsqueeze(1) - com_flat.unsqueeze(0)) / (dist_mat.unsqueeze(2) + 1e-5)
+        ally_push = (dirs_ally * overlap.unsqueeze(2)).sum(dim=1) * 1.8
+        edge_steer_x += ally_push[:, 0:1].expand(N, 120)
+        edge_steer_y += ally_push[:, 1:2].expand(N, 120)
 
-        cu, cv = u_s[i].item(), v_s[i].item()
+    edge_drive_mag = torch.sqrt(edge_steer_x**2 + edge_steer_y**2) + 1e-5
+    emit_dx = torch.nan_to_num(edge_steer_x / edge_drive_mag, nan=0.0).clone()
+    emit_dy = torch.nan_to_num(edge_steer_y / edge_drive_mag, nan=0.0).clone()
 
-        # Affinity (Векторное притяжение)
-        aff = act.affinity
-        dir_x = (aff.get('enemy_gamma', 0.0) * ggx_en + 
-                 aff.get('enemy_theta', 0.0) * gtx_en +
-                 aff.get('ally_theta', 0.0)  * gtx_al + 
-                 aff.get('ally_alpha', 0.0)  * gax_al + 
-                 aff.get('fluid_flow', 0.0)  * cu)
-        dir_y = (aff.get('enemy_gamma', 0.0) * ggy_en + 
-                 aff.get('enemy_theta', 0.0) * gty_en +
-                 aff.get('ally_theta', 0.0)  * gty_al + 
-                 aff.get('ally_alpha', 0.0)  * gay_al + 
-                 aff.get('fluid_flow', 0.0)  * cv)
+    phase_i = arena.node_phases[:, arena.edge_i]
+    phase_j = arena.node_phases[:, arena.edge_j]
+    phase_diff = phase_j - phase_i
+    
+    edge_i_exp = arena.edge_i.unsqueeze(0).expand(N, 120)
+    edge_j_exp = arena.edge_j.unsqueeze(0).expand(N, 120)
 
-        # Tactical Spacing & Target Lock
-        en_mask = t1_mask if my_t == 0 else t0_mask
-        target_dist = 1000.0
-        in_range = False
+    coupling_pull = torch.zeros((N, 16), device=DEVICE)
+    coupling_pull.scatter_add_(1, edge_i_exp, torch.sin(phase_diff) * edge_drive_mag)
+    coupling_pull.scatter_add_(1, edge_j_exp, torch.sin(-phase_diff) * edge_drive_mag)
+
+    manual_attack = False
+    player_angle = 0.0
+    if player_mask.any() and eeg_c0_spectrum is not None and eeg_freqs is not None:
+        manual_attack, emit_dx, emit_dy, player_angle, coupling_pull = apply_manual_override(
+            arena, dt, eeg_c0_spectrum, eeg_freqs, ai_assist, emit_dx, emit_dy, phase_diff, coupling_pull
+        )
+
+    idx_next = (torch.arange(16, device=DEVICE) + 1) % 16
+    idx_prev = (torch.arange(16, device=DEVICE) - 1) % 16
+    internal_ring_sync = torch.sin(arena.node_phases[:, idx_next] - arena.node_phases) + \
+                         torch.sin(arena.node_phases[:, idx_prev] - arena.node_phases)
+    coupling_pull += 15.0 * internal_ring_sync
+
+    arena.node_phases += (20.0 * coupling_pull * dt) + (10.0 * dt)
+    arena.node_phases = (arena.node_phases + math.pi) % (2 * math.pi) - math.pi
+
+    edge_sync = torch.cos(arena.node_phases[:, arena.edge_j] - arena.node_phases[:, arena.edge_i])
+
+    # 4. KINEMATIC MOVEMENT
+    bot_mask = ~player_mask & valid_mask
+    if bot_mask.any():
+        c_speeds = torch.tensor([
+            CREATURE_CONFIGS.get(a.creature, {}).get("speed_mult", 1.0) * 85.0 
+            for a in arena.actors
+        ], device=DEVICE).unsqueeze(1)
         
-        if en_mask.any():
-            en_dists = dists[i][en_mask]
-            min_dist_idx = torch.argmin(en_dists)
-            target_dist = en_dists[min_dist_idx].item()
+        sword_mask = (active_w_type == 0).unsqueeze(1)
+        speed_boost = torch.where(sword_mask, torch.tensor(1.35, device=DEVICE), torch.tensor(1.0, device=DEVICE))
+        
+        bot_move_x = emit_dx * c_speeds * speed_boost * dt * bot_mask.unsqueeze(1).float()
+        bot_move_y = emit_dy * c_speeds * speed_boost * dt * bot_mask.unsqueeze(1).float()
+        
+        arena.node_pos[..., 0] += bot_move_x.mean(dim=1, keepdim=True)
+        arena.node_pos[..., 1] += bot_move_y.mean(dim=1, keepdim=True)
+
+    edge_pulse = (torch.sin(phase_i + phase_j) + 1.0) / 2.0 
+    active_edge_thrust = edge_sync * edge_pulse * valid_mask.unsqueeze(1).float()
+    
+    if player_mask.any() and not ai_assist and (emit_dx[0] == 0.0).all():
+        active_edge_thrust[0] = 0.0
+
+    edge_jet_x = emit_dx * active_edge_thrust * 65.0 * dt
+    edge_jet_y = emit_dy * active_edge_thrust * 65.0 * dt
+    
+    node_thrust_x = torch.zeros((N, 16), device=DEVICE)
+    node_thrust_y = torch.zeros((N, 16), device=DEVICE)
+    node_thrust_x.scatter_add_(1, edge_i_exp, edge_jet_x)
+    node_thrust_y.scatter_add_(1, edge_i_exp, edge_jet_y)
+
+    node_gx = ((arena.node_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
+    node_gy = ((arena.node_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
+    flat_node_idx = (node_gy * COMPUTE_RES + node_gx).reshape(-1)
+
+    arena.u.view(-1).scatter_add_(0, flat_node_idx, node_thrust_x.reshape(-1))
+    arena.v.view(-1).scatter_add_(0, flat_node_idx, node_thrust_y.reshape(-1))
+
+    # 5. WEAPON CAST TRIGGERING
+    can_start_cast = (arena.cooldown <= 0.0) & (arena.channel_timer <= 0.0) & valid_mask
+    in_engage_range = ~too_far
+    
+    start_cast_mask = in_engage_range & can_start_cast
+
+    arena.channel_timer = torch.where(start_cast_mask, arena.active_window, arena.channel_timer)
+    arena.cooldown = torch.where(start_cast_mask, arena.active_window + arena.base_cooldown, arena.cooldown)
+
+    is_pulse_frame = start_cast_mask.unsqueeze(1) & valid_mask.unsqueeze(1)
+    is_actively_streaming = (arena.channel_timer > 0.0).unsqueeze(1) & valid_mask.unsqueeze(1)
+    
+    emit_dir_x = dir_to_target[:, 0:1].expand(N, 120).clone()
+    emit_dir_y = dir_to_target[:, 1:2].expand(N, 120).clone()
+    
+    if player_mask.any() and not ai_assist:
+        emit_dir_x[0] = emit_dx[0]
+        emit_dir_y[0] = emit_dy[0]
+
+    tightness = torch.tensor([0.30, 0.93, 0.75, 0.40, 0.40, 0.85], device=DEVICE)[active_w_type].unsqueeze(1)
+    front_alignment = (normal_x * emit_dir_x + normal_y * emit_dir_y)
+    
+    is_channeled_type = (active_w_type == 2) | (active_w_type == 3) | (active_w_type == 4)
+    active_emission_mask = torch.where(is_channeled_type.unsqueeze(1), is_actively_streaming, is_pulse_frame)
+    
+    nozzle_mask = (front_alignment > tightness) & active_emission_mask
+
+    no_nozzle = (nozzle_mask.sum(dim=1) == 0) & active_emission_mask.squeeze(1)
+    if no_nozzle.any():
+        max_align_idx = front_alignment.argmax(dim=1)
+        for i in torch.where(no_nozzle)[0]:
+            nozzle_mask[i, max_align_idx[i]] = True
+
+    nozzle_counts = nozzle_mask.sum(dim=1, keepdim=True).clamp(min=1.0)
+    power_concentration = torch.clamp(120.0 / nozzle_counts, max=12.0) * nozzle_mask.float()
+
+    sigs = WEAPON_SIG[active_w_type]
+    actual_velocity = arena.learned_velocity.unsqueeze(1)
+    
+    pulse_velocity_mult = torch.where(is_channeled_type.unsqueeze(1), torch.tensor(1.0, device=DEVICE), torch.tensor(12.0, device=DEVICE))
+    stream_speed = actual_velocity * power_concentration * dt * 0.85 * pulse_velocity_mult
+    w_dodge = sigs[:, 5].unsqueeze(1) * nozzle_mask.float() 
+
+    # 6. SCATTER DISCRETE SOLITON PACKETS WITH SPATIAL PHASE SLOPE
+    is_shuriken = (active_w_type == 5)
+    fan_angles = [-0.38, 0.0, 0.38]
+    
+    for f_idx, fan_angle in enumerate(fan_angles):
+        cos_f, sin_f = math.cos(fan_angle), math.sin(fan_angle)
+        
+        fan_dir_x = torch.where(is_shuriken.unsqueeze(1), emit_dir_x * cos_f - emit_dir_y * sin_f, emit_dir_x)
+        fan_dir_y = torch.where(is_shuriken.unsqueeze(1), emit_dir_x * sin_f + emit_dir_y * cos_f, emit_dir_y)
+        
+        fan_speed = torch.where(is_shuriken.unsqueeze(1), stream_speed * 0.60, stream_speed)
+        
+        weap_jet_x = fan_dir_x * fan_speed
+        weap_jet_y = fan_dir_y * fan_speed
+
+        stream_mid_pos = mid_pos.clone()
+        stream_mid_pos[..., 0] += fan_dir_x * 45.0
+        stream_mid_pos[..., 1] += fan_dir_y * 45.0
+
+        mid_gx = ((stream_mid_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(2, COMPUTE_RES-3)
+        mid_gy = ((stream_mid_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(2, COMPUTE_RES-3)
+        
+        all_stencil_indices = ((mid_gy * COMPUTE_RES + mid_gx).unsqueeze(2) + FLAT_STENCIL_OFFSETS.view(1, 1, 25)).reshape(-1).clamp(0, COMPUTE_RES * COMPUTE_RES - 1)
+        w_s_tensor = STENCIL_GAUSS_WEIGHTS.view(1, 1, 25).expand(N, 120, 25)
+
+        phase_slope = 0.85 * (fan_dir_x.unsqueeze(2) * DX_STENCIL.view(1, 1, 25) + fan_dir_y.unsqueeze(2) * DY_STENCIL.view(1, 1, 25))
+        local_phase = torch.atan2(fan_dir_y, fan_dir_x).unsqueeze(2) + phase_slope
+
+        arena.u.view(-1).scatter_add_(0, all_stencil_indices, (weap_jet_x.unsqueeze(2) * w_s_tensor).reshape(-1))
+        arena.v.view(-1).scatter_add_(0, all_stencil_indices, (weap_jet_y.unsqueeze(2) * w_s_tensor).reshape(-1))
+
+        pwr_flat = (arena.power / 120.0).unsqueeze(1).expand(N, 120)
+        pulse_pwr_mult = torch.where(is_channeled_type.unsqueeze(1).unsqueeze(2), torch.tensor(8.0, device=DEVICE), torch.tensor(32.0, device=DEVICE))
+        
+        for t_id in [0, 1]:
+            team_mask = (arena.team == t_id).unsqueeze(1).unsqueeze(2).expand(N, 120, 25).float()
             
-            # Находим саму цель для отрисовки видоискателя
-            en_indices = torch.where(en_mask)[0]
-            target_actor = active[en_indices[min_dist_idx]]
-            act.target_pos_cache = target_actor.pos.cpu().numpy()
+            gam_amp = (torch.sqrt(weap_jet_x**2 + weap_jet_y**2).unsqueeze(2) * sigs[:, 2].unsqueeze(1).unsqueeze(2) * power_concentration.unsqueeze(2) * team_mask * pwr_flat.unsqueeze(2)) * pulse_pwr_mult * w_s_tensor
+            arena.psi[0, L_SUP, 0, B_HGAM, t_id].view(-1).scatter_add_(0, all_stencil_indices, (gam_amp * torch.cos(local_phase)).reshape(-1))
+            arena.psi[0, L_SUP, 1, B_HGAM, t_id].view(-1).scatter_add_(0, all_stencil_indices, (gam_amp * torch.sin(local_phase)).reshape(-1))
 
-            w_cfg = WEAPON_CONFIGS.get(act.weapon, {})
-            engage_dist = w_cfg.get("engage_range", 100.0)
-            min_range = w_cfg.get("min_range", 50.0)
-            
-            if target_dist > engage_dist:
-                act.current_action = "[SEEK]"
-            elif target_dist < min_range:
-                act.current_action = "[KITE]"
-                tx = target_actor.pos[0].item() - act.pos[0].item()
-                ty = target_actor.pos[1].item() - act.pos[1].item()
-                t_mag = math.hypot(tx, ty) + 1e-5
-                dir_x += -(tx / t_mag) * 3.0 # Резкий стрейф назад
-                dir_y += -(ty / t_mag) * 3.0
-            else:
-                act.current_action = "[AIMING]"
-                in_range = True
+            theta_amp = (torch.sqrt(weap_jet_x**2 + weap_jet_y**2).unsqueeze(2) * sigs[:, 6].unsqueeze(1).unsqueeze(2) * power_concentration.unsqueeze(2) * team_mask * pwr_flat.unsqueeze(2)) * pulse_pwr_mult * w_s_tensor
+            arena.psi[0, L_SUP, 0, B_THETA, t_id].view(-1).scatter_add_(0, all_stencil_indices, (theta_amp * torch.cos(local_phase)).reshape(-1))
+            arena.psi[0, L_SUP, 1, B_THETA, t_id].view(-1).scatter_add_(0, all_stencil_indices, (theta_amp * torch.sin(local_phase)).reshape(-1))
 
-        # Cubic Bounds (Магнитные края арены)
-        ux = (act.pos[0].item() / arena_w) * 2.0 - 1.0
-        uy = (act.pos[1].item() / arena_h) * 2.0 - 1.0
-        dir_x += -(ux ** 3) * 3.0
-        dir_y += -(uy ** 3) * 3.0
+            alp_p = (sigs[:, 3].unsqueeze(1).unsqueeze(2) * power_concentration.unsqueeze(2) * team_mask * pwr_flat.unsqueeze(2) * dt * w_s_tensor).reshape(-1)
+            arena.psi[0, L_DEEP, 0, B_ALPHA, t_id].view(-1).scatter_add_(0, all_stencil_indices, alp_p)
 
-        # Anti-clump (Расталкивание союзников)
-        al_mask = t0_mask if my_t == 0 else t1_mask
-        al_mask_copy = al_mask.clone()
-        al_mask_copy[i] = False 
-        if al_mask_copy.any():
-            al_dists = dists[i][al_mask_copy]
-            close_mask = al_dists < 65.0
-            if close_mask.any():
-                al_indices = torch.where(al_mask_copy)[0][close_mask]
-                for idx in al_indices:
-                    ally = active[idx]
-                    adx = act.pos[0].item() - ally.pos[0].item()
-                    ady = act.pos[1].item() - ally.pos[1].item()
-                    adist = dists[i][idx].item() + 1e-5
-                    dir_x += (adx / adist) * (65.0 - adist) / 65.0 * 2.0
-                    dir_y += (ady / adist) * (65.0 - adist) / 65.0 * 2.0
+        if not is_shuriken.any():
+            break
 
-        # Моментум и нормализация
-        mag = math.hypot(dir_x, dir_y) + 1e-5
-        dir_x, dir_y = dir_x / mag, dir_y / mag
-        old_dir = act.intent_dir
-        dir_x = dir_x * 0.3 + old_dir[0].item() * 0.7
-        dir_y = dir_y * 0.3 + old_dir[1].item() * 0.7
-        mag = math.hypot(dir_x, dir_y) + 1e-5
-        act.intent_dir = torch.tensor([dir_x / mag, dir_y / mag], device=device)
+    body_gx = ((mid_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(2, COMPUTE_RES-3)
+    body_gy = ((mid_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(2, COMPUTE_RES-3)
+    all_body_stencil = ((body_gy * COMPUTE_RES + body_gx).unsqueeze(2) + FLAT_STENCIL_OFFSETS.view(1, 1, 25)).reshape(-1).clamp(0, COMPUTE_RES * COMPUTE_RES - 1)
 
-        c_cfg = CREATURE_CONFIGS.get(act.creature, {"speed_mult": 1.0})
-        move_speed = 85.0 * c_cfg["speed_mult"]
-        act.pin_pos[:, 0] += act.intent_dir[0] * move_speed * dt
-        act.pin_pos[:, 1] += act.intent_dir[1] * move_speed * dt
+    recoil_jet_x = emit_dir_x * w_dodge * dt * 4.0
+    recoil_jet_y = emit_dir_y * w_dodge * dt * 4.0
+    arena.u.view(-1).scatter_add_(0, all_body_stencil, (recoil_jet_x.unsqueeze(2) * w_s_tensor).reshape(-1))
+    arena.v.view(-1).scatter_add_(0, all_body_stencil, (recoil_jet_y.unsqueeze(2) * w_s_tensor).reshape(-1))
 
-        # --- KURAMOTO PHASE OSCILLATOR (Trigger) ---
-        act.cooldown += dt 
-        phases = act.node_phases
-        
-        # d(theta_i)/dt = omega_i + K * sum(sin(theta_j - theta_i))
-        coupling = torch.sin(phases.unsqueeze(0) - phases.unsqueeze(1)).mean(dim=1)
-        
-        en_t_idx = 1 if act.team == 0 else 0
-        loc_exc = Amp[L_SUP, B_HGAM, en_t_idx, int((act.pos[1].item()/arena_h)*res), int((act.pos[0].item()/arena_w)*res)].item()
-        
-        base_omega = 5.0 # Всегда вращаются!
-        sync_K = (loc_exc * 25.0) + (act.cooldown * 5.0 if in_range else 0.0)
-        
-        act.node_phases += (base_omega * dt) + (sync_K * coupling * dt)
+    if player_mask.any() and eeg_c0_spectrum is not None and eeg_freqs is not None:
+        inject_bci_jets(arena, dt, eeg_c0_spectrum, eeg_freqs, all_stencil_indices, all_body_stencil, STENCIL_GAUSS_WEIGHTS, normal_x, normal_y)
 
-        cos_p, sin_p = torch.cos(phases).mean(), torch.sin(phases).mean()
-        coherence = math.hypot(cos_p.item(), sin_p.item())
-        act.prediction_error = 1.0 - coherence 
+    for i in range(N):
+        if arena.is_dead[i]: arena.action_states[i] = "[DEAD]"
+        elif is_actively_streaming[i].any().item(): arena.action_states[i] = "[CASTING]"
+        elif edge_sync[i].mean() > 0.6: arena.action_states[i] = "[SYNCING]"
+        elif edge_drive_mag[i].mean() > 0.4: arena.action_states[i] = "[SWIMMING]"
+        else: arena.action_states[i] = "[IDLE]"
 
-        # Атака происходит только если когерентность 100% И враг в зоне поражения
-        if coherence > 0.95 and in_range:
-            w_cfg = WEAPON_CONFIGS.get(act.weapon, {})
-            if w_cfg.get("type") in ["channeled", "defensive", "support", "melee"]:
-                act.channel_duration = w_cfg.get("active_window", 0.35)
-            
-            # Лочим вектор жестко в цель перед кастом
-            act.intent_dir = torch.tensor([(act.target_pos_cache[0]-act.pos[0].item())/target_dist, 
-                                           (act.target_pos_cache[1]-act.pos[1].item())/target_dist], device=device)
-            actions_to_cast.append(act)
-            
-            act.node_phases = (torch.rand(16, device=device) * 2.0 - 1.0) * math.pi
-            act.current_action = "[PHASE BURST]"
-            act.cooldown = 0.0
-        elif coherence > 0.95:
-            # Собрали заряд, но враг ушел. Сброс без выстрела.
-            act.node_phases = (torch.rand(16, device=device) * 2.0 - 1.0) * math.pi
-            act.cooldown = 0.0
-            act.current_action = "[ABORTED]"
-        else:
-            if act.current_action not in ["[SEEK]", "[KITE]"]:
-                act.current_action = f"[SYNC {int(coherence*100)}%]"
-
-    return actions_to_cast
-
-def compute_adaptive_attack_params(actor, target_pos):
-    w_cfg = WEAPON_CONFIGS.get(actor.weapon, {})
-    dir_x, dir_y = actor.intent_dir[0].item(), actor.intent_dir[1].item()
-    
-    unit_budget = (actor.level / 20.0) * (0.5 + actor.quality / 100.0)
-    tuned_vel = actor.learned_velocity * unit_budget
-    tuned_radius = actor.learned_radius
-    
-    base_pwr = w_cfg.get("base_wave_power", 20.0)
-    area_factor = (2 * tuned_radius + 1) ** 2
-    tuned_power = base_pwr * (25.0 / area_factor) * unit_budget
-    tuned_power = max(2.0, min(80.0, tuned_power))
-    
-    actor.last_tuned_vel = tuned_vel
-    actor.last_tuned_radius = tuned_radius
-    actor.last_tuned_power = tuned_power
-
-    return {
-        "dir": (dir_x, dir_y),
-        "dist": 150.0,
-        "velocity": tuned_vel,
-        "radius": tuned_radius,
-        "power": tuned_power,
-        "spawn_offset": w_cfg.get("spawn_offset", 20.0)
-    }
-
-def predict_squad_matchup(team0_actors, team1_actors):
-    def calc_squad_stats(actors):
-        edps, ehps, ehp = 0.0, 0.0, 0.0
-        for a in actors:
-            if getattr(a, 'is_dead', False): continue
-            w_cfg = WEAPON_CONFIGS.get(a.weapon, {"dps_weight": 1.0, "hps_weight": 0.0})
-            c_cfg = CREATURE_CONFIGS.get(a.creature, {"hp_mult": 1.0, "power_mult": 1.0})
-            lvl_scale = (1.0 + a.level * 0.1) * (0.5 + a.quality / 100.0)
-            unit_dps = w_cfg["dps_weight"] * COMBAT_BALANCE_CONFIG["DAMAGE_SCALE_BASE"] * 100.0 * c_cfg["power_mult"] * lvl_scale
-            unit_hps = w_cfg["hps_weight"] * COMBAT_BALANCE_CONFIG["BASE_HEAL_RATE"] * 100.0 * c_cfg["power_mult"] * lvl_scale
-            unit_hp = getattr(a, 'integrity', 1.0) * 100.0 * c_cfg["hp_mult"]
-            edps += unit_dps
-            ehps += unit_hps
-            ehp += unit_hp
-        return edps, ehps, ehp
-
-    edps0, ehps0, ehp0 = calc_squad_stats(team0_actors)
-    edps1, ehps1, ehp1 = calc_squad_stats(team1_actors)
-    net_dps0_to_1 = max(0.1, edps0 - ehps1 * 0.5)
-    net_dps1_to_0 = max(0.1, edps1 - ehps0 * 0.5)
-    ttk0_to_1 = ehp1 / net_dps0_to_1  
-    ttk1_to_0 = ehp0 / net_dps1_to_0  
-    match_limit = COMBAT_BALANCE_CONFIG["MATCH_DURATION_LIMIT"]
-
-    if ttk0_to_1 > match_limit:
-        win_prob_0 = max(0.0, 1.0 - (ttk0_to_1 - match_limit) / 30.0) * 0.15
-    else:
-        ttk_diff = ttk1_to_0 - ttk0_to_1
-        scale = COMBAT_BALANCE_CONFIG["PREDICTION_SIGMOID_SCALE"]
-        win_prob_0 = 1.0 / (1.0 + math.exp(-scale * ttk_diff))
-
-    return {
-        "team0_edps": edps0, "team0_ehps": ehps0, "team0_ehp": ehp0, "ttk_0_to_1": ttk0_to_1,
-        "team1_edps": edps1, "team1_ehps": ehps1, "team1_ehp": ehp1, "ttk_1_to_0": ttk1_to_0,
-        "win_probability_0": win_prob_0 * 100.0
-    }
+    return edge_sync

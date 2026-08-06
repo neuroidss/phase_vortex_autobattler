@@ -1,25 +1,44 @@
+# config.py
 import torch
+import sys
 
+# Screen & Arena Dimensions
 WIDTH, HEIGHT = 1200, 800  
 ARENA_WIDTH = 800
 COMPUTE_RES = 128
 TOURNAMENT_SEED = 202607
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-# FEIGENBAUM BIFURCATION CONSTANT (Order out of Chaos)
 FEIGENBAUM_DELTA = 4.6692016
+HEADLESS_MODE = "--headless" in sys.argv or "--benchmark" in sys.argv
 
 # ---------------------------------------------------------
-# SPECTRUM DEFINITIONS (1-100 Hz)
+# CAMERA, VIEWPORT & AI ASSIST
+# ---------------------------------------------------------
+AUTO_ROTATE_CAMERA = True   # Auto-rotate screen to match player avatar's forward direction
+CAMERA_TRACK_PLAYER = True  # Keep camera centered on player avatar
+CAMERA_ZOOM = 1.0           # Camera zoom level
+AI_ASSIST_DEFAULT = False   # If False, 100% pure manual control. AI will NOT move or attack for the player.
+
+# CLI INPUT MODE PARSING
+CLI_INPUT_MODE = "auto"
+for arg in sys.argv:
+    if arg.startswith("--input="):
+        CLI_INPUT_MODE = arg.split("=")[1].lower()
+    elif arg in ["--eeg", "--gamepad", "--keyboard"]:
+        CLI_INPUT_MODE = arg.replace("--", "")
+
+# ---------------------------------------------------------
+# SPECTRUM CONTINUUM DEFINITIONS (8 Frequency Bands)
 # ---------------------------------------------------------
 B_DELTA = 0   # 1-4 Hz
-B_THETA = 1   # 4-8 Hz   (Heal / Shield / Pain Emission)
-B_ALPHA = 2   # 8-12 Hz  (Squad Cohesion / Mass)
+B_THETA = 1   # 4-8 Hz   (Heal Plumes)
+B_ALPHA = 2   # 8-12 Hz  (Shield Barrier Domes)
 B_SMR   = 3   # 12-18 Hz 
-B_BETA  = 4   # 18-36 Hz 
-B_LGAM  = 5   # 36-50 Hz 
-B_MGAM  = 6   # 50-70 Hz 
-B_HGAM  = 7   # 70-100 Hz (Aggression / Threat Emission)
+B_BETA  = 4   # 18-36 Hz (Kinetic Thrust)
+B_LGAM  = 5   # 36-50 Hz (Shuriken Fan)
+B_MGAM  = 6   # 50-70 Hz (Bow Arrows)
+B_HGAM  = 7   # 70-100 Hz (Magic Solitons & Sword Cleaves)
 
 L_DEEP = 0    # Deep Layer
 L_SUP  = 1    # Superficial Layer
@@ -29,61 +48,61 @@ COMBAT_BALANCE_CONFIG = {
     "ATTACKER_TIMEOUT_PENALTY": True,
     "BASE_POWER_START": 1000,
     "BASE_POWER_PER_LEVEL": 150,
-    "BASE_HEAL_RATE": 0.035,
-    "DAMAGE_SCALE_BASE": 0.085,
+    "BASE_HEAL_RATE": 0.045,
+    "DAMAGE_SCALE_BASE": 0.095,
     "PREDICTION_SIGMOID_SCALE": 0.12,
-    "POWER_BUDGET_COEFF": 1.0,
 }
 
 WEAPON_CONFIGS = {
     "Sword": {
-        "power_mult": 1.15, "dps_weight": 1.20, "hps_weight": 0.00,
-        "cooldown": 0.7, "active_window": 0.35, "type": "melee",
-        "engage_range": 220.0, "min_range": 40.0, "spawn_offset": 15.0,
-        "base_effect_radius": 3, "base_wave_power": 35.0, "base_velocity": 1400.0,
+        "power_mult": 1.25, "dps_weight": 1.30, "hps_weight": 0.00,
+        "cooldown": 0.65, "active_window": 0.35, "type": "melee",
+        "engage_range": 70.0, "min_range": 25.0, "spawn_offset": 15.0,
+        "base_effect_radius": 3, "base_wave_power": 60.0, "base_velocity": 1600.0,
     },
     "Bow": {
-        "power_mult": 1.20, "dps_weight": 1.15, "hps_weight": 0.00,
-        "cooldown": 1.1, "active_window": 0.0, "type": "ranged",
-        "engage_range": 480.0, "min_range": 220.0, "spawn_offset": 30.0,
-        "base_effect_radius": 1, "base_wave_power": 12.0, "base_velocity": 1800.0,
+        "power_mult": 1.25, "dps_weight": 1.20, "hps_weight": 0.00,
+        "cooldown": 0.85, "active_window": 0.06, "type": "ranged",
+        "engage_range": 520.0, "min_range": 180.0, "spawn_offset": 30.0,
+        # 5x Projectile Velocity Increase: Solitons fly across entire arena with huge range clearance
+        "base_effect_radius": 1, "base_wave_power": 45.0, "base_velocity": 16000.0,
     },
     "Shuriken": {
-        "power_mult": 1.25, "dps_weight": 1.25, "hps_weight": 0.00,
-        "cooldown": 0.9, "active_window": 0.0, "type": "ranged",
-        "engage_range": 200.0, "min_range": 120.0, "spawn_offset": 25.0,
-        "base_effect_radius": 1, "base_wave_power": 8.0, "base_velocity": 1100.0,
-        "backdodge_impulse": 55.0
+        "power_mult": 1.30, "dps_weight": 1.30, "hps_weight": 0.00,
+        "cooldown": 0.55, "active_window": 0.06, "type": "ranged",
+        # Standing distance 1/3 closer (180->120, 80->55), Projectile velocity 1/3 further (2200->2930)
+        "engage_range": 120.0, "min_range": 55.0, "spawn_offset": 25.0,
+        "base_effect_radius": 1, "base_wave_power": 25.0, "base_velocity": 2930.0,
+        "backdodge_impulse": 240.0 
     },
     "Magic": {
-        "power_mult": 1.30, "dps_weight": 1.35, "hps_weight": 0.00,
-        "cooldown": 1.4, "active_window": 0.8, "type": "channeled",
+        "power_mult": 1.35, "dps_weight": 1.40, "hps_weight": 0.00,
+        "cooldown": 1.30, "active_window": 0.9, "type": "channeled",
         "engage_range": 420.0, "min_range": 180.0, "spawn_offset": 30.0,
-        "base_effect_radius": 2, "base_wave_power": 45.0, "base_velocity": 1400.0,
+        "base_effect_radius": 2, "base_wave_power": 55.0, "base_velocity": 2000.0,
     },
     "Shield": {
-        "power_mult": 0.95, "dps_weight": 0.20, "hps_weight": 0.00,
-        "cooldown": 2.0, "active_window": 1.0, "type": "defensive",
-        "engage_range": 180.0, "min_range": 0.0, "spawn_offset": 0.0,
-        "base_effect_radius": 3, "base_wave_power": 25.0, "base_velocity": 0.0,
+        "power_mult": 1.05, "dps_weight": 0.30, "hps_weight": 0.00,
+        "cooldown": 1.8, "active_window": 1.0, "type": "defensive",
+        "engage_range": 90.0, "min_range": 30.0, "spawn_offset": 0.0,
+        "base_effect_radius": 4, "base_wave_power": 50.0, "base_velocity": 0.0,
     },
     "Heal": {
-        "power_mult": 1.10, "dps_weight": 0.00, "hps_weight": 0.80,
-        "cooldown": 1.2, "active_window": 1.0, "type": "support",
-        "engage_range": 350.0, "min_range": 50.0, "spawn_offset": 20.0,
-        "base_effect_radius": 3, "base_wave_power": 20.0, "base_velocity": 500.0,
+        "power_mult": 1.15, "dps_weight": 0.00, "hps_weight": 0.85,
+        "cooldown": 1.1, "active_window": 1.0, "type": "support",
+        # Standing distance reduced 2x (360->180, 120->60) so healers stay close behind tanks without blocking allies
+        "engage_range": 180.0, "min_range": 60.0, "spawn_offset": 20.0,
+        "base_effect_radius": 3, "base_wave_power": 35.0, "base_velocity": 700.0,
     }
 }
 
-# TENSOR-AFFINITY: Как класс реагирует на градиенты жидкости (Хемотаксис)
 WEAPON_AFFINITIES = {
-    # Угроза | Раненый враг | Раненый союзник | Ядро отряда (Когезия) | Поток жидкости
-    "Sword":    {"enemy_gamma": 1.5,  "enemy_theta": 2.0,  "ally_theta": 0.0, "ally_alpha": 1.0, "fluid_flow": 0.5},
-    "Bow":      {"enemy_gamma": -2.0, "enemy_theta": 1.5,  "ally_theta": 0.0, "ally_alpha": 3.0, "fluid_flow": 1.0},
-    "Magic":    {"enemy_gamma": -2.5, "enemy_theta": 1.5,  "ally_theta": 0.0, "ally_alpha": 3.5, "fluid_flow": 1.5},
-    "Shield":   {"enemy_gamma": 3.0,  "enemy_theta": 0.0,  "ally_theta": 1.5, "ally_alpha": 2.5, "fluid_flow": -0.5},
-    "Heal":     {"enemy_gamma": -3.0, "enemy_theta": -1.0, "ally_theta": 4.0, "ally_alpha": 3.0, "fluid_flow": 1.0},
-    "Shuriken": {"enemy_gamma": -0.5, "enemy_theta": 3.5,  "ally_theta": 0.0, "ally_alpha": 0.0, "fluid_flow": 2.0},
+    "Sword":    {"enemy_gamma": 1.5,  "enemy_theta": 2.0,  "ally_theta": 0.0, "ally_alpha": 1.0},
+    "Bow":      {"enemy_gamma": -2.0, "enemy_theta": 1.5,  "ally_theta": 0.0, "ally_alpha": 3.0},
+    "Magic":    {"enemy_gamma": -2.5, "enemy_theta": 1.5,  "ally_theta": 0.0, "ally_alpha": 3.5},
+    "Shield":   {"enemy_gamma": 3.0,  "enemy_theta": 0.0,  "ally_theta": 1.5, "ally_alpha": 2.5},
+    "Heal":     {"enemy_gamma": -3.0, "enemy_theta": -1.0, "ally_theta": 4.0, "ally_alpha": 3.0},
+    "Shuriken": {"enemy_gamma": -0.5, "enemy_theta": 3.5,  "ally_theta": 0.0, "ally_alpha": 0.0},
 }
 
 CREATURE_CONFIGS = {

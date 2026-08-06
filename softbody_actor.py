@@ -4,10 +4,7 @@ import numpy as np
 from config import DEVICE, PIN_X_BASE, PIN_Y_BASE, WEAPON_CONFIGS, CREATURE_CONFIGS, COMBAT_BALANCE_CONFIG, WEAPON_AFFINITIES, FEIGENBAUM_DELTA
 
 class SoftbodyActor:
-    """
-    Substrate-Native Softbody. 
-    Drives completely by continuous Field Gradients & Kuramoto Phase Transitions.
-    """
+    """ Substrate-Native Softbody Actor """
     def __init__(self, spawn_pos, team, color, name, style, weapon, creature, level, quality):
         self.team = team
         self.color = color
@@ -32,18 +29,18 @@ class SoftbodyActor:
         edge_indices = torch.triu_indices(16, 16, offset=1, device=DEVICE)
         self.edge_i = edge_indices[0]
         self.edge_j = edge_indices[1]
+        self.edge_i_cpu = self.edge_i.cpu().numpy()
+        self.edge_j_cpu = self.edge_j.cpu().numpy()
         
         self.rest_len = torch.norm(self.pin_pos[self.edge_i] - self.pin_pos[self.edge_j], dim=1)
         self.edge_intact = torch.ones(120, dtype=torch.bool, device=DEVICE)
         
-        # --- ФИЗИКО-СУБСТРАТНЫЕ ПАРАМЕТРЫ ИИ ---
         self.affinity = WEAPON_AFFINITIES.get(self.weapon, WEAPON_AFFINITIES["Sword"])
         self.node_phases = (torch.rand(16, dtype=torch.float32, device=DEVICE) * 2.0 - 1.0) * math.pi
         self.intent_dir = torch.tensor([0.0, 0.0], device=DEVICE)
         self.channel_duration = 0.0
         self.power = self.calculate_power()
 
-        # --- DUMMY ПЕРЕМЕННЫЕ ДЛЯ ТЕЛЕМЕТРИИ В MAIN.PY ---
         self.prediction_error = 0.0
         self.learned_velocity = float(WEAPON_CONFIGS.get(weapon, {}).get("base_velocity", 1200.0))
         self.learned_radius = int(WEAPON_CONFIGS.get(weapon, {}).get("base_effect_radius", 2))
