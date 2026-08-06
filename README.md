@@ -76,9 +76,7 @@ To further refine neuro-control and resolve "unclear" brain states without requi
 ### A. Cross-Frequency Phase-Phase Coupling (CFP-Coupling)
 Currently, Theta divergence (4–8 Hz) and High-Gamma curl (60–90 Hz) are calculated independently.
 * **Proposed Extension:** Calculate $n:m$ phase locking (e.g., $1:10$ phase-phase coupling) between the phase angle of the 6 Hz Theta wave and the envelope phase of the 80 Hz Gamma wave:
-$$
-\text{CFP}_{\theta,\gamma} = \left| \left\langle e^{i \left( \phi_\theta(t) - \frac{f_\theta}{f_\gamma} \phi_\gamma(t) \right) } \right\rangle \right|
-$$
+  $$\text{CFP}_{\theta,\gamma} = \left| \left\langle e^{i ( \phi\_\theta(t) - \frac{f\_\theta}{f\_\gamma} \phi\_\gamma(t) ) } \right\rangle \right|$$
 * **Benefit:** Differentiates casual motor jitter (low CFP) from genuine conscious frustration / error perception (high CFP).
 
 ### B. Reward Positivity (RewP) Anti-ERN Auto-Tuning
