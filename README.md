@@ -39,8 +39,8 @@ The **FreeEEG16-alpha2** hardware is a 26 mm circular PCB featuring a dual-ADC a
 
 ### Reference & Ground Debiasing Mathematics
 While `GND_POGOPIN` and `AINREF_POGOPIN` are non-signal pogo pins, their exact physical coordinates on the $y=0$ axis are **integrally embedded into the spatial matrix calculations** (`symbiotic_engine.py`):
-$$\text{dist}_{\text{ref}}(i) = \sqrt{(x_i - X_{\text{REF}})^2 + (y_i - Y_{\text{REF}})^2}$$
-$$\mathbf{W}_{\text{debias}}(i, j) = 1.0 + \frac{\text{dist}_{\text{ref}}(i) + \text{dist}_{\text{ref}}(j)}{40.0}$$
+$$\text{dist}\_{\text{ref}}(i) = \sqrt{(x\_i - X\_{\text{REF}})^2 + (y\_i - Y\_{\text{REF}})^2}$$
+$$\mathbf{W}\_{\text{debias}}(i, j) = 1.0 + \frac{\text{dist}\_{\text{ref}}(i) + \text{dist}\_{\text{ref}}(j)}{40.0}$$
 This debiasing weight scales the $dX$, $dY$, and $dTQ$ spatial gradient matrices, compensating for differential distance to the physical `AINREF_POGOPIN` across the 26 mm board.
 
 ---
@@ -88,8 +88,8 @@ To ensure pure, unfiltered neurofeedback training, zero (`0.0`) is treated as a 
 Pressing **`C`** or **`4`** toggles between **`SCREEN 2D`** (static overhead view) and **`HEADING-LOCKED`** (3rd-person camera follow mode).
 
 ### 3rd-Person Physical Rotation Dynamics
-- **Physical Node Spin:** Rotating the right stick, mouse X, or `Q/E` keys directly applies rotational torque ($\text{world\_tq}$) to the **slime's physical 16 nodes**, spinning its body around its center of mass.
-- **Heading-Locked Translation:** Left stick UP (`vy < 0`) translates the slime forward along its physical heading ($\theta_{\text{player}}$), while Left stick RIGHT (`vx > 0`) executes a pure lateral strafe.
+- **Physical Node Spin:** Rotating the right stick, mouse X, or `Q/E` keys directly applies rotational torque ($\text{world}\_{\text{tq}}$) to the **slime's physical 16 nodes**, spinning its body around its center of mass.
+- **Heading-Locked Translation:** Left stick UP (`vy < 0`) translates the slime forward along its physical heading ($\theta\_{\text{player}}$), while Left stick RIGHT (`vx > 0`) executes a pure lateral strafe.
 - **Camera Follow:** `Camera2D` locks the avatar to the dead center of the screen `(400, 400)` and computes PyTorch `F.affine_grid` sampling matrices to rotate the surrounding world smoothly:
   - Turning the slime **RIGHT** (clockwise) causes the surrounding labyrinth on screen to sweep **LEFT** (counter-clockwise), preserving 3rd-person visual realism.
 
