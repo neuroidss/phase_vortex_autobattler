@@ -20,14 +20,13 @@ The **FreeEEG16-alpha2** hardware is a 26 mm circular PCB featuring a dual-ADC a
                [ FreeEEG16-alpha2: KiCad Net Names Layout ]
 
                        [ADC1_AIN4P]     [ADC1_AIN3P]
-          [ADC1_AIN6P]                                [ADC1_AIN1P]
-                 \     [ADC1_AIN5P]     [ADC1_AIN2P]     /
-                  \                                     /
-          [ADC1_AIN7P] [GND_POGOPIN]   [AINREF_POGOPIN] [ADC1_AIN0P]
-                  /                                     \
-                 /     [ADC2_AIN2P]     [ADC2_AIN5P]     \
+              [ADC1_AIN6P]                        [ADC1_AIN1P]
+                       [ADC1_AIN5P]     [ADC1_AIN2P]      
+          [ADC1_AIN7P]                                [ADC1_AIN0P]               
+                   [GND_POGOPIN]            [AINREF_POGOPIN] 
           [ADC2_AIN0P]                                [ADC2_AIN7P]
-                       [ADC2_AIN1P]     [ADC2_AIN6P]
+                       [ADC2_AIN2P]     [ADC2_AIN5P]      
+              [ADC2_AIN1P]                        [ADC2_AIN6P]
                        [ADC2_AIN3P]     [ADC2_AIN4P]
 ```
 
