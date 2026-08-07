@@ -147,24 +147,29 @@ class GameRenderer:
         y_offset = 165
         self.screen.blit(self.font_small.render("[0] CLEAR ALL (RAW BETA DRIVE)", True, (150, 150, 150)), (sidebar_x + 15, y_offset))
         for feat_idx in range(1, 10):
-            y_offset += 15
+            y_offset += 14
             is_on = BCI_FEATURES[feat_idx]
             col = (0, 255, 100) if is_on else (100, 100, 100)
             status = "[ON] " if is_on else "[OFF]"
             self.screen.blit(self.font_small.render(f"{status} {FEATURE_NAMES[feat_idx]}", True, col), (sidebar_x + 15, y_offset))
 
-        y_offset += 15
-        is_on_dry = BCI_FEATURES.get("dry_mode", False)
-        col_dry = (0, 255, 100) if is_on_dry else (100, 100, 100)
-        stat_dry = "[ON] " if is_on_dry else "[OFF]"
-        self.screen.blit(self.font_small.render(f"{stat_dry} {FEATURE_NAMES['dry_mode']}", True, col_dry), (sidebar_x + 15, y_offset))
+        for extra_key in ["p", "k", "u", "dry_mode"]:
+            y_offset += 14
+            is_on_extra = BCI_FEATURES.get(extra_key, False)
+            col_extra = (0, 255, 100) if is_on_extra else (100, 100, 100)
+            stat_extra = "[ON] " if is_on_extra else "[OFF]"
+            self.screen.blit(self.font_small.render(f"{stat_extra} {FEATURE_NAMES[extra_key]}", True, col_extra), (sidebar_x + 15, y_offset))
 
-        self.screen.blit(self.font_med.render("--- CONTROLS ---", True, (0, 255, 200)), (sidebar_x + 15, 340))
-        self.screen.blit(self.font_small.render("Press [M]: Load Labyrinth", True, (255, 255, 0)), (sidebar_x + 15, 355))
-        self.screen.blit(self.font_small.render("Press [B]: Load Boss Arena", True, (255, 255, 0)), (sidebar_x + 15, 370))
-        self.screen.blit(self.font_small.render("Press [C] / [4]: Toggle Camera", True, (255, 220, 0)), (sidebar_x + 15, 385))
-        self.screen.blit(self.font_small.render("Press [T]: Toggle Confirmation", True, (255, 100, 255)), (sidebar_x + 15, 400))
-        self.screen.blit(self.font_small.render("Press [TAB]: Toggle EEG / Gamepad", True, (255, 255, 255)), (sidebar_x + 15, 415))
+        self.screen.blit(self.font_med.render("--- CONTROLS ---", True, (0, 255, 200)), (sidebar_x + 15, 365))
+        self.screen.blit(self.font_small.render("Press [M]: Load Labyrinth", True, (255, 255, 0)), (sidebar_x + 15, 380))
+        self.screen.blit(self.font_small.render("Press [B]: Load Boss Arena", True, (255, 255, 0)), (sidebar_x + 15, 395))
+        self.screen.blit(self.font_small.render("Press [C]: Toggle Camera Mode", True, (255, 220, 0)), (sidebar_x + 15, 410))
+        self.screen.blit(self.font_small.render("Press [P/F1]: Adaptive Kappa PAC", True, (0, 255, 180)), (sidebar_x + 15, 425))
+        self.screen.blit(self.font_small.render("Press [K/F2]: Preferred Phase PAC", True, (0, 255, 180)), (sidebar_x + 15, 440))
+        self.screen.blit(self.font_small.render("Press [U/F3]: KL Modulation Gain", True, (0, 255, 180)), (sidebar_x + 15, 455))
+        self.screen.blit(self.font_small.render("Press [F/F4]: Dry Kinematics Mode", True, (255, 220, 0)), (sidebar_x + 15, 470))
+        self.screen.blit(self.font_small.render("Press [T]: Toggle Confirmation", True, (255, 100, 255)), (sidebar_x + 15, 485))
+        self.screen.blit(self.font_small.render("Press [TAB]: Toggle EEG / Gamepad", True, (255, 255, 255)), (sidebar_x + 15, 500))
 
         if arena.winner is not None:
             overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)

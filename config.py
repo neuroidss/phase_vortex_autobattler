@@ -52,15 +52,18 @@ DEFAULT_CONTROL_ORIENTATION_MODE = KINEMATICS_PHYSICS_CONFIG["CONTROL_ORIENTATIO
 DEFAULT_DRY_MODE = KINEMATICS_PHYSICS_CONFIG["DRY_MODE"]
 
 DEFAULT_BCI_FEATURES = {
-    1: False,  # PROCRUSTES_SPIN (Auto-Template Rotation)
-    2: False,  # THETA_VETO (Hard freeze on ERN)
-    3: False,  # NULL_SPACE (Orthogonal sliding projection on error)
-    4: False,  # VISCOSITY (Non-linear damping based on error magnitude)
-    5: False,  # ENTROPY_GATE (Freeze on phase chaos)
-    6: False,  # KURAMOTO_DESYNC (Physical phase collapse on error)
-    7: False,  # DOPAMINERGIC VIGOR (RewP Speed+)
-    8: False,  # BETA_REBOUND (PMBR Lock - Freeze on task complete)
-    9: False,  # PAC_MANIFOLD (Sharp Theta-Gamma von Mises phase sorting)
+    1: False,   # PROCRUSTES_SPIN (Auto-Template Rotation)
+    2: False,   # THETA_VETO (Hard freeze on ERN)
+    3: False,   # NULL_SPACE (Orthogonal sliding projection on error)
+    4: False,   # VISCOSITY (Non-linear damping based on error magnitude)
+    5: False,   # ENTROPY_GATE (Freeze on phase chaos)
+    6: False,   # KURAMOTO_DESYNC (Physical phase collapse on error)
+    7: False,   # DOPAMINERGIC VIGOR (RewP Speed+)
+    8: False,   # BETA_REBOUND (PMBR Lock - Freeze on task complete)
+    9: False,   # PAC_MANIFOLD (Sharp Theta-Gamma von Mises phase sorting)
+    "p": False, # ADAPTIVE_KAPPA_PAC (Dynamic von Mises concentration driven by SMR focus)
+    "k": False, # PREFERRED_PHASE_PAC (Auto-calibrated phase mu_0 alignment)
+    "u": False, # KL_DIVERGENCE_PAC (Kullback-Leibler Modulation Index gain gating)
 }
 
 # CLI INPUT MODE PARSING

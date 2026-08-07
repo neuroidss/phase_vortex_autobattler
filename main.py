@@ -79,35 +79,41 @@ def main_gui():
                 running = False
                 input_manager.toggle_mouse_lock()
             if event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_r:
+                key = event.key
+                ch = event.unicode.lower() if hasattr(event, 'unicode') else ''
+
+                if key == pygame.K_r:
                     arena = load_location_scene(active_location)
-                elif event.key == pygame.K_m:
+                elif key == pygame.K_m:
                     active_location = 'labyrinth'
                     arena = load_location_scene(active_location)
-                elif event.key == pygame.K_b:
+                elif key == pygame.K_b:
                     active_location = 'arena'
                     arena = load_location_scene(active_location)
-                elif event.key in (pygame.K_c, pygame.K_4):
+                elif key == pygame.K_c:
                     toggle_control_orientation_mode()
-                elif event.key in (pygame.K_g, pygame.K_TAB):
+                elif key in (pygame.K_g, pygame.K_TAB):
                     active_input_source = "eeg" if active_input_source == "gamepad" else "gamepad"
                     print(f"[INPUT SOURCE] Switched to: {active_input_source.upper()}")
-                elif event.key == pygame.K_t:
+                elif key == pygame.K_t:
                     input_manager.auto_confirm_mode = not input_manager.auto_confirm_mode
                     print(f"[INPUT] BCI AUTO-CONFIRM MODE: {'ON (Smart)' if input_manager.auto_confirm_mode else 'OFF (Trigger Only)'}")
 
-                # --- COMPOSABLE BCI TOGGLES ---
-                elif event.key in (pygame.K_0, pygame.K_KP0): clear_all_features()
-                elif event.key in (pygame.K_1, pygame.K_KP1): toggle_feature(1)
-                elif event.key in (pygame.K_2, pygame.K_KP2): toggle_feature(2)
-                elif event.key in (pygame.K_3, pygame.K_KP3): toggle_feature(3)
-                elif event.key in (pygame.K_4, pygame.K_KP4): toggle_feature(4)
-                elif event.key in (pygame.K_5, pygame.K_KP5): toggle_feature(5)
-                elif event.key in (pygame.K_6, pygame.K_KP6): toggle_feature(6)
-                elif event.key in (pygame.K_7, pygame.K_KP7): toggle_feature(7)
-                elif event.key in (pygame.K_8, pygame.K_KP8): toggle_feature(8)
-                elif event.key in (pygame.K_9, pygame.K_KP9): toggle_feature(9)
-                elif event.key == pygame.K_f: toggle_feature("dry_mode")
+                # --- COMPOSABLE BCI TOGGLES (MULTILINGUAL & DUAL FUNCTION KEY MAPPINGS) ---
+                elif key in (pygame.K_0, pygame.K_KP0): clear_all_features()
+                elif key in (pygame.K_1, pygame.K_KP1): toggle_feature(1)
+                elif key in (pygame.K_2, pygame.K_KP2): toggle_feature(2)
+                elif key in (pygame.K_3, pygame.K_KP3): toggle_feature(3)
+                elif key in (pygame.K_4, pygame.K_KP4): toggle_feature(4)
+                elif key in (pygame.K_5, pygame.K_KP5): toggle_feature(5)
+                elif key in (pygame.K_6, pygame.K_KP6): toggle_feature(6)
+                elif key in (pygame.K_7, pygame.K_KP7): toggle_feature(7)
+                elif key in (pygame.K_8, pygame.K_KP8): toggle_feature(8)
+                elif key in (pygame.K_9, pygame.K_KP9): toggle_feature(9)
+                elif key in (pygame.K_p, pygame.K_F1) or ch in ('p', 'з'): toggle_feature("p")
+                elif key in (pygame.K_k, pygame.K_F2) or ch in ('k', 'л'): toggle_feature("k")
+                elif key in (pygame.K_u, pygame.K_F3) or ch in ('u', 'г'): toggle_feature("u")
+                elif key in (pygame.K_f, pygame.K_F4) or ch in ('f', 'а'): toggle_feature("dry_mode")
 
         eeg_c0_spectrum, eeg_freqs = None, None
 

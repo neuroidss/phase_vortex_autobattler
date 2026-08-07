@@ -43,7 +43,7 @@ The **FreeEEG16-alpha2** hardware is a 26 mm circular PCB featuring a dual-ADC a
 
 The 16 differential electrodes form $\frac{16 \times 15}{2} = 120$ unique pairwise channel connections. All physics, translation, turning torque, and wave jet propulsion operate **100% directly on the 120 pairwise EEG cross-coherences ($\text{ciPLV}_e, e \in 0 \dots 119$)**.
 
-BCI control layers in Exocortex are **100% composable toggles** (dynamically switchable via keys `1`–`9` and `F`). When toggled **OFF**, a layer does not freeze, filter, or intervene in user control. When toggled **ON**, each layer executes its neurophysiologically validated mechanism grounded in peer-reviewed neuroscience literature:
+BCI control layers in Exocortex are **100% composable toggles** (dynamically switchable via keys `1`–`9`, `P`, `K`, `U`, and `F`). When toggled **OFF**, a layer does not freeze, filter, or intervene in user control. When toggled **ON**, each layer executes its neurophysiologically validated mechanism grounded in peer-reviewed neuroscience literature:
 
 | Key | BCI Feature Layer | Mechanism & Biological Principle | Scientific Citation & Mandatory DOI |
 | :---: | :--- | :--- | :--- |
@@ -58,6 +58,9 @@ BCI control layers in Exocortex are **100% composable toggles** (dynamically swi
 | **`[7]`** | **DOPAMINERGIC VIGOR (RewP Speed+)** | Reward Positivity (RewP) and striatal dopamine scale movement vigor ($1.0\times - 2.5\times$) upon task confirmation or target hit. | Niv et al. (2007), *Psychopharmacology*<br>**[DOI: 10.1007/s00213-006-0502-4](https://doi.org/10.1007/s00213-006-0502-4)**<br>Proudfit (2015), *Psychophysiology*<br>**[DOI: 10.1111/psyp.12370](https://doi.org/10.1111/psyp.12370)** |
 | **`[8]`** | **BETA REBOUND (PMBR Lock)** | Sensorimotor Post-Movement Beta Rebound (PMBR) locks motor cortex excitability upon task completion or movement termination. | Jurkiewicz et al. (2006), *NeuroImage*<br>**[DOI: 10.1016/j.neuroimage.2006.06.005](https://doi.org/10.1016/j.neuroimage.2006.06.005)**<br>Pfuertscheller et al. (1996), *Clin. Neurophysiol.*<br>**[DOI: 10.1016/0020-7101(95)00069-0](https://doi.org/10.1016/0020-7101(95)00069-0)** |
 | **`[9]`** | **SHARP PAC MANIFOLD (Von Mises)** | Laminar prefrontal Working Memory 2.0 model: Von Mises phase sorting gates High-Gamma micro-bursts through superficial vs deep layer Theta phase windows. | Miller, Lundqvist & Bastos (2018), *Neuron*<br>**[DOI: 10.1016/j.neuron.2018.09.023](https://doi.org/10.1016/j.neuron.2018.09.023)**<br>Canolty et al. (2006), *Science*<br>**[DOI: 10.1126/science.1128115](https://doi.org/10.1126/science.1128115)** |
+| **`[P]`** | **ADAPTIVE KAPPA PAC** | Dynamically sharpens von Mises concentration parameter $\kappa(t)$ based on real-time SMR/Alpha focus ratio. | Tort et al. (2010), *J. Neurophysiol.*<br>**[DOI: 10.1152/jn.00106.2010](https://doi.org/10.1152/jn.00106.2010)** |
+| **`[K]`** | **PREFERRED PHASE PAC** | Automatically tracks and aligns preferred modulation phase $\mu_0$ via circular mean vector evaluation to eliminate phase mismatch. | Canolty & Knight (2010), *Trends Cogn. Sci.*<br>**[DOI: 10.1016/j.tics.2010.09.001](https://doi.org/10.1016/j.tics.2010.09.001)** |
+| **`[U]`** | **KL-DIVERGENCE PAC GAIN** | Calculates real-time Kullback-Leibler modulation index SNR gain gating ($D_{\text{KL}}$) to boost statistical phase coupling. | Tort et al. (2008), *PNAS*<br>**[DOI: 10.1073/pnas.0810588105](https://doi.org/10.1073/pnas.0810588105)** |
 | **`[F]`** | **DRY KINEMATICS OVERRIDE** | Thousand Brains sensorimotor framework: Bypasses Navier-Stokes fluid advection for rigid direct stick verification of cortical intent with 2-axis wall sliding. | Hawkins, Leadholm & Clay (2025), *arXiv*<br>**[DOI: 10.48550/arXiv.2507.05888](https://doi.org/10.48550/arXiv.2507.05888)** |
 
 ---
@@ -114,7 +117,10 @@ python main.py
 * **B Key:** Load Campaign Boss Arena.
 * **C / 4 Key:** Toggle Camera Orientation (`SCREEN 2D` vs `HEADING-LOCKED`).
 * **Keys 1–9:** Toggle Composable BCI Layers (Veto, Null-Space, Viscosity, Vigor, PAC, etc.).
-* **F Key:** Toggle `[F] DRY KINEMATICS` (Zero Fluid Direct Drive with Wall Sliding).
+* **P Key:** Toggle `[P]` Adaptive von Mises Concentration (SMR Focus).
+* **K Key:** Toggle `[K]` Preferred Phase Auto-Calibration ($\mu_0$).
+* **U Key:** Toggle `[U]` Kullback-Leibler PAC Modulation Index Gain.
+* **F Key:** Toggle `[F]` Dry Kinematics (Zero Fluid Direct Drive with Wall Sliding).
 * **0 Key:** Clear all BCI layers to raw Beta drive.
 * **G / TAB Key:** Toggle Input Source (`Gamepad` vs `Real EEG`).
 * **R Key:** Reset current location.

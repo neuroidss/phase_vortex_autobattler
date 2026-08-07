@@ -61,11 +61,26 @@ def toggle_control_orientation_mode():
     print(f"\n[CONTROL MODE] Switched to: {lbl}\n")
     return CONTROL_ORIENTATION_MODE
 
-# === COMPOSABLE BCI FEATURES (TOGGLES INITIALIZED FROM CONFIG) ===
+# === COMPOSABLE BCI FEATURES (EXPLICIT DICTIONARY INITIALIZATION) ===
 BCI_FEATURES = {
-    **DEFAULT_BCI_FEATURES,
+    1: False,
+    2: False,
+    3: False,
+    4: False,
+    5: False,
+    6: False,
+    7: False,
+    8: False,
+    9: False,
+    "p": False,
+    "k": False,
+    "u": False,
     "dry_mode": DEFAULT_DRY_MODE
 }
+
+# Synchronize initial defaults from config
+for k, v in DEFAULT_BCI_FEATURES.items():
+    BCI_FEATURES[k] = v
 
 FEATURE_NAMES = {
     1: "[1] PROCRUSTES SPIN DECOUPLING",
@@ -77,6 +92,9 @@ FEATURE_NAMES = {
     7: "[7] DOPAMINERGIC VIGOR (RewP Speed+)",
     8: "[8] BETA REBOUND (PMBR Lock - Freeze on task complete)",
     9: "[9] SHARP PAC MANIFOLD (Von Mises)",
+    "p": "[P] ADAPTIVE KAPPA PAC (SMR Concentration)",
+    "k": "[K] PREFERRED PHASE PAC (Mu_0 Alignment)",
+    "u": "[U] KL-DIVERGENCE PAC GAIN (Kullback-Leibler MI)",
     "dry_mode": "[F] DRY KINEMATICS (Rigid Stick / Zero Fluid)"
 }
 
@@ -86,10 +104,14 @@ def clear_all_features():
     print("\n[BCI] ALL LAYERS DISABLED. RAW BETA DIRECT DRIVE ACTIVE.\n")
 
 def toggle_feature(feat_idx):
-    if feat_idx in BCI_FEATURES:
-        BCI_FEATURES[feat_idx] = not BCI_FEATURES[feat_idx]
-        state_str = "ON" if BCI_FEATURES[feat_idx] else "OFF"
-        print(f"[BCI] {FEATURE_NAMES[feat_idx]} -> {state_str}")
+    key = str(feat_idx).lower() if isinstance(feat_idx, str) else feat_idx
+    if key not in BCI_FEATURES:
+        BCI_FEATURES[key] = False
+        
+    BCI_FEATURES[key] = not BCI_FEATURES[key]
+    state_str = "ON" if BCI_FEATURES[key] else "OFF"
+    name = FEATURE_NAMES.get(key, str(key))
+    print(f"\n[BCI TOGGLE] {name} -> {state_str}\n")
 
 
 class BCIPhaseTopologyController:
@@ -144,18 +166,48 @@ class BCIPhaseTopologyController:
 
         beta_ciPLV_120 = spec_edges[:, mask_beta].mean(dim=-1) if mask_beta.any() else torch.zeros(120, device=DEVICE)
 
-        if BCI_FEATURES[9] and mask_theta.any() and mask_alpha.any():
+        # Baseline updates for power ratios
+        smr_ciPLV = spec_edges[:, mask_smr].mean(dim=-1) if mask_smr.any() else torch.zeros(1, device=DEVICE)
+        smr_power = torch.abs(smr_ciPLV.mean()).item() if smr_ciPLV.numel() > 0 else 0.0
+        self.base_smr_power = 0.98 * self.base_smr_power + 0.02 * smr_power
+
+        # Check if any PAC layer (9, P, K, U) is enabled
+        has_pac_active = BCI_FEATURES[9] or BCI_FEATURES.get("p", False) or BCI_FEATURES.get("k", False) or BCI_FEATURES.get("u", False)
+
+        if has_pac_active and mask_theta.any() and mask_alpha.any():
             theta_re = spec_edges[:, mask_theta].mean(dim=-1)
             theta_im = spec_edges[:, mask_alpha].mean(dim=-1)
             theta_phase = torch.atan2(theta_im, theta_re + 1e-8)
 
-            sharpness = 4.0
-            future_gate = torch.clamp((torch.cos(theta_phase) + 1.0) / 2.0, min=0.0) ** sharpness
-            past_gate   = torch.clamp((-torch.cos(theta_phase) + 1.0) / 2.0, min=0.0) ** sharpness
+            # Layer [K]: Preferred Phase Auto-Calibration (mu_0)
+            if BCI_FEATURES.get("k", False):
+                mu_0 = torch.atan2(torch.sin(theta_phase).sum(), torch.cos(theta_phase).sum())
+            else:
+                mu_0 = 0.0
+
+            phase_diff_mu = theta_phase - mu_0
+
+            # Layer [P]: Adaptive von Mises Concentration (kappa) Driven by SMR Focus Ratio
+            if BCI_FEATURES.get("p", False):
+                smr_ratio_val = (smr_power / (self.base_smr_power + 1e-5))
+                sharpness = 2.0 + 8.0 * max(0.0, min(1.0, smr_ratio_val - 0.5))
+            else:
+                sharpness = 4.0
+
+            future_gate = torch.clamp((torch.cos(phase_diff_mu) + 1.0) / 2.0, min=0.0) ** sharpness
+            past_gate   = torch.clamp((-torch.cos(phase_diff_mu) + 1.0) / 2.0, min=0.0) ** sharpness
 
             future_ciplv = beta_ciPLV_120 * future_gate
             past_ciplv   = beta_ciPLV_120 * past_gate
             effective_ciplv_120 = future_ciplv - past_ciplv
+
+            # Layer [U]: Kullback-Leibler Divergence Modulation Index (KL-MI) PAC Gain
+            if BCI_FEATURES.get("u", False):
+                abs_eff = torch.abs(effective_ciplv_120) + 1e-8
+                prob_dist = abs_eff / abs_eff.sum()
+                kl_div = torch.sum(prob_dist * torch.log(prob_dist * 120.0))
+                kl_gain = torch.clamp(kl_div / 2.0, min=0.1, max=2.5)
+                effective_ciplv_120 *= kl_gain
         else:
             effective_ciplv_120 = beta_ciPLV_120
 
@@ -176,9 +228,6 @@ class BCIPhaseTopologyController:
         alpha_ciPLV_cross = spec_edges[is_cross_pair][:, mask_alpha].mean(dim=-1) if mask_alpha.any() else torch.zeros(1, device=DEVICE)
         alpha_res = torch.abs(alpha_ciPLV_cross.mean()).item() if alpha_ciPLV_cross.numel() > 0 else 0.0
 
-        smr_ciPLV = spec_edges[:, mask_smr].mean(dim=-1) if mask_smr.any() else torch.zeros(1, device=DEVICE)
-        smr_power = torch.abs(smr_ciPLV.mean()).item() if smr_ciPLV.numel() > 0 else 0.0
-
         gamma_ciPLV_outer = spec_edges[is_outer_pair][:, mask_hgam].mean(dim=-1) if mask_hgam.any() else torch.zeros(1, device=DEVICE)
         outer_dTQ = dTQ_edges[is_outer_pair]
         gamma_rot = torch.abs(torch.sum(gamma_ciPLV_outer * outer_dTQ) / (is_outer_pair.sum() + 1e-5)).item()
@@ -188,7 +237,6 @@ class BCIPhaseTopologyController:
         self.base_theta_div = 0.98 * self.base_theta_div + 0.02 * theta_div
         self.base_gamma_rot = 0.99 * self.base_gamma_rot + 0.01 * gamma_rot
         self.base_alpha_res = 0.98 * self.base_alpha_res + 0.02 * alpha_res
-        self.base_smr_power = 0.98 * self.base_smr_power + 0.02 * smr_power
         self.base_beta_global = 0.98 * self.base_beta_global + 0.02 * beta_global
 
         abs_iplv = torch.abs(effective_ciplv_120) + 1e-8
@@ -227,6 +275,15 @@ class BCIPhaseTopologyController:
             self.state_label = "[SMR IDLE FOCUS]"
             self.inner_color = (255, 215, 0) # Gold
             self.outer_color = (150, 200, 255)
+        elif BCI_FEATURES.get("p", False) or BCI_FEATURES.get("k", False) or BCI_FEATURES.get("u", False):
+            pac_modes = []
+            if BCI_FEATURES[9]: pac_modes.append("VON-MISES")
+            if BCI_FEATURES.get("p", False): pac_modes.append("KAPPA-SMR")
+            if BCI_FEATURES.get("k", False): pac_modes.append("MU0-ALIGN")
+            if BCI_FEATURES.get("u", False): pac_modes.append("KL-GAIN")
+            self.state_label = f"[{'+'.join(pac_modes)} PAC]"
+            self.inner_color = (0, 255, 180) # Bright Teal
+            self.outer_color = (0, 150, 100)
         else:
             if BCI_FEATURES.get("dry_mode", False):
                 self.state_label = "[DRY DIRECT KINEMATICS]"
@@ -302,9 +359,10 @@ def apply_manual_override(arena, dt, eeg_c0_spectrum, eeg_freqs, ai_assist, emit
         world_x /= bci_controller.fluid_viscosity
         world_y /= bci_controller.fluid_viscosity
 
+    # Mode 3: Null-Space Orthogonal Projection on Error
     if BCI_FEATURES[3] and is_veto:
-        err_nx = math.cos(arena.ghost_angle)
-        err_ny = math.sin(arena.ghost_angle)
+        err_nx = math.cos(bci_controller.ghost_angle)
+        err_ny = math.sin(bci_controller.ghost_angle)
         dot_prod = world_x * err_nx + world_y * err_ny
         world_x -= dot_prod * err_nx
         world_y -= dot_prod * err_ny
