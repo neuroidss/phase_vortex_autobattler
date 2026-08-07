@@ -4,12 +4,11 @@ import torch
 import torch.nn.functional as F
 from config import (
     WEAPON_CONFIGS, COMBAT_BALANCE_CONFIG, CREATURE_CONFIGS,
-    L_SUP, L_DEEP, B_HGAM, B_THETA, B_ALPHA, ARENA_WIDTH, HEIGHT, COMPUTE_RES, DEVICE
+    L_SUP, L_DEEP, B_HGAM, B_THETA, B_BETA, B_ALPHA, ARENA_WIDTH, HEIGHT, COMPUTE_RES, DEVICE
 )
 
 from tactics_math import WEAPON_SIG, DX_STENCIL, DY_STENCIL, FLAT_STENCIL_OFFSETS, STENCIL_GAUSS_WEIGHTS, get_global_gradients
-from tactics_bci import apply_manual_override, inject_bci_jets
-from squad_prediction import predict_squad_matchup
+from tactics_bci import apply_manual_override, inject_bci_jets, bci_controller, CURRENT_BCI_MODE
 
 def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=None, ai_assist=False):
     N = arena.N
@@ -22,7 +21,6 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
     active_w_type = arena.w_type.clone()
     gx_g0, gy_g0, gx_g1, gy_g1, gx_t0, gy_t0, gx_t1, gy_t1 = get_global_gradients(arena.psi)
 
-    # 1. TARGET TRACKING FOR BOTS
     com_flat = torch.nan_to_num(arena.node_pos.mean(dim=1), nan=400.0)
     dist_mat = torch.cdist(com_flat, com_flat)
     valid_pairs = valid_mask.unsqueeze(1) & valid_mask.unsqueeze(0)
@@ -47,7 +45,6 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
     dir_to_target = F.normalize(target_com - com_flat + 1e-5, dim=1)
     min_dists = torch.norm(target_com - com_flat, dim=1)
 
-    # 2. AI STEERING CALCULATION
     too_far = min_dists > arena.eng_range
     too_close = min_dists < arena.min_range
     is_melee = (active_w_type == 0) | (active_w_type == 3)
@@ -133,6 +130,28 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
             arena, dt, eeg_c0_spectrum, eeg_freqs, ai_assist, emit_dx, emit_dy, phase_diff, coupling_pull
         )
 
+    # === PROCRUSTES AUTO-ASSIGNED VORTEX TEMPLATE REALIGNMENT (LEVEL 1) ===
+    local_pos_p = arena.node_pos[0] - com_flat[0].unsqueeze(0)
+    cross_cov_p = torch.sum(arena.IDEAL_SHAPE_CACHE[:, 1] * local_pos_p[:, 0] - arena.IDEAL_SHAPE_CACHE[:, 0] * local_pos_p[:, 1])
+    dot_cov_p   = torch.sum(arena.IDEAL_SHAPE_CACHE[:, 0] * local_pos_p[:, 0] + arena.IDEAL_SHAPE_CACHE[:, 1] * local_pos_p[:, 1]) + 1e-5
+    auto_spin_angle = torch.atan2(cross_cov_p, dot_cov_p).item()
+
+    if CURRENT_BCI_MODE == 1:
+        # In Level 1, auto-rotate ideal shape to match current spin angle so slime accepts rotational state!
+        c_a, s_a = math.cos(auto_spin_angle), math.sin(auto_spin_angle)
+        rot_x = arena.IDEAL_SHAPE_CACHE[:, 0] * c_a - arena.IDEAL_SHAPE_CACHE[:, 1] * s_a
+        rot_y = arena.IDEAL_SHAPE_CACHE[:, 0] * s_a + arena.IDEAL_SHAPE_CACHE[:, 1] * c_a
+        assigned_ideal_shape = torch.stack([rot_x, rot_y], dim=1)
+        
+        diff_vec_120 = assigned_ideal_shape[arena.edge_i] - assigned_ideal_shape[arena.edge_j]
+    else:
+        diff_vec_120 = arena.IDEAL_SHAPE_CACHE[arena.edge_i] - arena.IDEAL_SHAPE_CACHE[arena.edge_j]
+
+    if player_mask.any() and hasattr(bci_controller, 'edge_ciPLV_120'):
+        c_120 = bci_controller.edge_ciPLV_120.clamp(-1.0, 1.0)
+        base_len_120 = torch.norm(diff_vec_120, dim=-1) 
+        arena.rest_len[0] = base_len_120 * (1.0 - 0.35 * c_120)
+
     idx_next = (torch.arange(16, device=DEVICE) + 1) % 16
     idx_prev = (torch.arange(16, device=DEVICE) - 1) % 16
     internal_ring_sync = torch.sin(arena.node_phases[:, idx_next] - arena.node_phases) + \
@@ -144,22 +163,28 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
 
     edge_sync = torch.cos(arena.node_phases[:, arena.edge_j] - arena.node_phases[:, arena.edge_i])
 
-    # 4. KINEMATIC MOVEMENT
-    bot_mask = ~player_mask & valid_mask
-    if bot_mask.any():
+    # === 120-DoF UN-COLLAPSED LOCAL KINEMATIC NODE DISPLACEMENT ===
+    if valid_mask.any():
         c_speeds = torch.tensor([
-            CREATURE_CONFIGS.get(a.creature, {}).get("speed_mult", 1.0) * 85.0 
+            CREATURE_CONFIGS.get(a.creature, {}).get("speed_mult", 1.0) * 110.0 
             for a in arena.actors
         ], device=DEVICE).unsqueeze(1)
         
         sword_mask = (active_w_type == 0).unsqueeze(1)
         speed_boost = torch.where(sword_mask, torch.tensor(1.35, device=DEVICE), torch.tensor(1.0, device=DEVICE))
         
-        bot_move_x = emit_dx * c_speeds * speed_boost * dt * bot_mask.unsqueeze(1).float()
-        bot_move_y = emit_dy * c_speeds * speed_boost * dt * bot_mask.unsqueeze(1).float()
+        node_move_x = torch.zeros((N, 16), device=DEVICE)
+        node_move_y = torch.zeros((N, 16), device=DEVICE)
         
-        arena.node_pos[..., 0] += bot_move_x.mean(dim=1, keepdim=True)
-        arena.node_pos[..., 1] += bot_move_y.mean(dim=1, keepdim=True)
+        edge_impulse_x = emit_dx * c_speeds * speed_boost * dt * 0.1
+        edge_impulse_y = emit_dy * c_speeds * speed_boost * dt * 0.1
+        
+        node_move_x.scatter_add_(1, edge_i_exp, edge_impulse_x)
+        node_move_x.scatter_add_(1, edge_i_exp, -edge_impulse_x)
+        node_move_y.scatter_add_(1, edge_i_exp, edge_impulse_y)
+        node_move_y.scatter_add_(1, edge_i_exp, -edge_impulse_y)
+        
+        arena.node_pos += torch.stack([node_move_x, node_move_y], dim=-1)
 
     edge_pulse = (torch.sin(phase_i + phase_j) + 1.0) / 2.0 
     active_edge_thrust = edge_sync * edge_pulse * valid_mask.unsqueeze(1).float()
@@ -175,21 +200,39 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
     node_thrust_x.scatter_add_(1, edge_i_exp, edge_jet_x)
     node_thrust_y.scatter_add_(1, edge_i_exp, edge_jet_y)
 
-    node_gx = ((arena.node_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
-    node_gy = ((arena.node_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
-    flat_node_idx = (node_gy * COMPUTE_RES + node_gx).reshape(-1)
+    node_gx_a = ((arena.node_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
+    node_gy_a = ((arena.node_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
+    flat_node_idx_a = node_gy_a * COMPUTE_RES + node_gx_a
 
-    arena.u.view(-1).scatter_add_(0, flat_node_idx, node_thrust_x.reshape(-1))
-    arena.v.view(-1).scatter_add_(0, flat_node_idx, node_thrust_y.reshape(-1))
+    arena.u.view(-1).scatter_add_(0, flat_node_idx_a.view(-1), node_thrust_x.reshape(-1))
+    arena.v.view(-1).scatter_add_(0, flat_node_idx_a.view(-1), node_thrust_y.reshape(-1))
 
-    # 5. WEAPON CAST TRIGGERING
-    can_start_cast = (arena.cooldown <= 0.0) & (arena.channel_timer <= 0.0) & valid_mask
+    # === WAVE STAMINA & BETA REBOUND ===
+    Amp = torch.sqrt(arena.psi[0, :, 0]**2 + arena.psi[0, :, 1]**2 + 1e-8)
+    beta_field = Amp[L_DEEP, B_BETA].sum(dim=0).view(-1)
+    gamma_field = Amp[L_SUP, B_HGAM].sum(dim=0).view(-1)
+    
+    actor_beta = beta_field[flat_node_idx_a].mean(dim=1)
+    actor_gamma = gamma_field[flat_node_idx_a].mean(dim=1)
+    
+    can_start_cast = (actor_gamma + 0.3 > actor_beta * 0.5) & (arena.channel_timer <= 0.0) & valid_mask
     in_engage_range = ~too_far
     
     start_cast_mask = in_engage_range & can_start_cast
-
     arena.channel_timer = torch.where(start_cast_mask, arena.active_window, arena.channel_timer)
-    arena.cooldown = torch.where(start_cast_mask, arena.active_window + arena.base_cooldown, arena.cooldown)
+
+    is_starting_cast_exp = start_cast_mask.unsqueeze(1).expand(N, 16)
+    if is_starting_cast_exp.any():
+        active_nodes_flat = flat_node_idx_a[is_starting_cast_exp]
+        active_teams = arena.team.unsqueeze(1).expand(N, 16)[is_starting_cast_exp]
+        
+        mask_t0 = (active_teams == 0)
+        if mask_t0.any():
+            arena.psi[0, L_DEEP, 0, B_BETA, 0].view(-1).scatter_add_(0, active_nodes_flat[mask_t0], torch.full((mask_t0.sum().item(),), 10.0, device=DEVICE))
+        
+        mask_t1 = (active_teams == 1)
+        if mask_t1.any():
+            arena.psi[0, L_DEEP, 0, B_BETA, 1].view(-1).scatter_add_(0, active_nodes_flat[mask_t1], torch.full((mask_t1.sum().item(),), 10.0, device=DEVICE))
 
     is_pulse_frame = start_cast_mask.unsqueeze(1) & valid_mask.unsqueeze(1)
     is_actively_streaming = (arena.channel_timer > 0.0).unsqueeze(1) & valid_mask.unsqueeze(1)
@@ -225,7 +268,6 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
     stream_speed = actual_velocity * power_concentration * dt * 0.85 * pulse_velocity_mult
     w_dodge = sigs[:, 5].unsqueeze(1) * nozzle_mask.float() 
 
-    # 6. SCATTER DISCRETE SOLITON PACKETS WITH SPATIAL PHASE SLOPE
     is_shuriken = (active_w_type == 5)
     fan_angles = [-0.38, 0.0, 0.38]
     

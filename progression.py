@@ -5,7 +5,9 @@ import json
 import os
 import torch
 from config import WEAPON_CONFIGS, CREATURE_CONFIGS, COMBAT_BALANCE_CONFIG, DEVICE
-from ai_tactics import predict_squad_matchup
+
+# РАДИКАЛЬНОЕ РЕШЕНИЕ: Прямой импорт из родного файла, минуя ai_tactics
+from squad_prediction import predict_squad_matchup
 
 SAVE_FILE_PATH = "progression_save.json"
 

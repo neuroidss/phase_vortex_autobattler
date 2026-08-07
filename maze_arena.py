@@ -18,7 +18,7 @@ IDEAL_SHAPE = torch.stack([PIN_X, PIN_Y], dim=1) # [16, 2]
 
 class MazeArena:
     """
-    Substrate Arena Engine with Integrated Procedural PythonMaze & Boss Fight support.
+    Substrate Arena Engine with Integrated Procedural PythonMaze support.
     Executes 100% on PyTorch GPU at locked 60+ FPS using multi-layer complex wave physics.
     """
     def __init__(self, master_seed=TOURNAMENT_SEED, current_stage=1, ally_squad_configs=None, alch_resources=0.0):
@@ -29,7 +29,6 @@ class MazeArena:
         self.u = torch.zeros((1, 1, COMPUTE_RES, COMPUTE_RES), device=DEVICE)
         self.v = torch.zeros((1, 1, COMPUTE_RES, COMPUTE_RES), device=DEVICE)
         
-        # Multi-layer complex wavefield tensor
         self.psi = torch.zeros((1, 2, 2, 8, 2, COMPUTE_RES, COMPUTE_RES), device=DEVICE)
         
         diff_rates = torch.zeros((1, 2, 2, 8, 2, 1, 1), device=DEVICE)
@@ -37,27 +36,22 @@ class MazeArena:
         diff_rates[:, :, :, 5:, :] = 0.008
         self.diff_rates = diff_rates
 
-        self.is_boss_stage = (current_stage % 5 == 0)
+        self.maze = PythonMaze(dim=11, seed=master_seed)
+        inner_obs, outer_obs = init_arena_obstacles(self.solver.grid_x, self.solver.grid_y, self.maze.grid, COMPUTE_RES, DEVICE)
+        self.static_walls = torch.clamp(inner_obs + outer_obs, 0.0, 1.0)
 
-        if not self.is_boss_stage:
-            # === РЕЖИМ ЛАБИРИНТА: Спавним лабиринт по алгоритму NEURO-CULTIVATION ===
-            self.maze = PythonMaze(dim=11, seed=master_seed)
-            inner_obs, outer_obs = init_arena_obstacles(self.solver.grid_x, self.solver.grid_y, self.maze.grid, COMPUTE_RES, DEVICE)
-            self.static_walls = torch.clamp(inner_obs + outer_obs, 0.0, 1.0)
+        # Precompute spatial gradients of static walls for zero-penetration PBD wall collision
+        pad_w = F.pad(self.static_walls, (1, 1, 1, 1), mode='replicate')
+        self.wall_grad_x = 0.5 * (pad_w[0, 0, 1:-1, 2:] - pad_w[0, 0, 1:-1, :-2])
+        self.wall_grad_y = 0.5 * (pad_w[0, 0, 2:, 1:-1] - pad_w[0, 0, :-2, 1:-1])
 
-            self.cell_w = (ARENA_WIDTH * 0.8) / self.maze.dim
-            spawn_x = (ARENA_WIDTH * 0.1) + (self.maze.spawn_cell[0] + 0.5) * self.cell_w
-            spawn_y = (HEIGHT * 0.1) + (self.maze.spawn_cell[1] + 0.5) * self.cell_w
-            
-            exit_x = (ARENA_WIDTH * 0.1) + (self.maze.exit_cell[0] + 0.5) * self.cell_w
-            exit_y = (HEIGHT * 0.1) + (self.maze.exit_cell[1] + 0.5) * self.cell_w
-            self.exit_pos = torch.tensor([exit_x, exit_y], device=DEVICE)
-        else:
-            # === РЕЖИМ БОСС-ФАЙТА: Открытая арена ===
-            y_grid, x_grid = self.solver.grid_y, self.solver.grid_x
-            self.static_walls = ((torch.abs(x_grid) > 0.94) | (torch.abs(y_grid) > 0.94)).float().view(1, 1, COMPUTE_RES, COMPUTE_RES)
-            spawn_x, spawn_y = 150.0, 400.0
-            self.exit_pos = torch.tensor([-1000.0, -1000.0], device=DEVICE)
+        self.cell_w = (ARENA_WIDTH * 0.8) / self.maze.dim
+        spawn_x = (ARENA_WIDTH * 0.1) + (self.maze.spawn_cell[0] + 0.5) * self.cell_w
+        spawn_y = (HEIGHT * 0.1) + (self.maze.spawn_cell[1] + 0.5) * self.cell_w
+        
+        exit_x = (ARENA_WIDTH * 0.1) + (self.maze.exit_cell[0] + 0.5) * self.cell_w
+        exit_y = (HEIGHT * 0.1) + (self.maze.exit_cell[1] + 0.5) * self.cell_w
+        self.exit_pos = torch.tensor([exit_x, exit_y], device=DEVICE)
 
         self.wall_color = torch.tensor([50, 15, 60], dtype=torch.uint8, device=DEVICE).view(3, 1)
 
@@ -68,16 +62,9 @@ class MazeArena:
         self.winner = None
         self.transition_timer = 2.2 
 
-        # Спавним игрока
         player_act = SoftbodyActor([spawn_x, spawn_y], 0, (0, 255, 200), "Neuro Avatar", "Mage", "Magic", "Angel", 1, 90)
         player_act.is_player = True
         self.actors.append(player_act)
-
-        # Если этап Босса — спавним Босса и его Орду!
-        if self.is_boss_stage:
-            boss_act = SoftbodyActor([650.0, 400.0], 1, (220, 30, 0), f"BOSS St.{current_stage}", "Tank", "Shield", "Demon", current_stage + 5, 100)
-            boss_act.power *= 2.5
-            self.actors.append(boss_act)
 
         self.N = len(self.actors)
         self.IDEAL_SHAPE_CACHE = IDEAL_SHAPE
@@ -101,7 +88,6 @@ class MazeArena:
         self.power = torch.tensor([a.power for a in self.actors], device=DEVICE, dtype=torch.float32)
         
         self.node_phases = (torch.rand((self.N, 16), device=DEVICE) * 2.0 - 1.0) * math.pi
-        self.cooldown = torch.zeros(self.N, device=DEVICE)
         self.channel_timer = torch.zeros(self.N, device=DEVICE)
         self.prediction_error = torch.zeros(self.N, device=DEVICE)
         self.recent_damage_dealt = torch.zeros(self.N, device=DEVICE)
@@ -135,7 +121,9 @@ class MazeArena:
             self.transition_timer -= dt
             return
 
-        self.cooldown = torch.clamp(self.cooldown - dt, min=0.0)
+        # Store previous valid node position for Position-Based Dynamics (PBD) zero wall penetration
+        prev_node_pos = self.node_pos.clone()
+
         self.channel_timer = torch.clamp(self.channel_timer - dt, min=0.0)
 
         com_flat = torch.nan_to_num(self.node_pos.mean(dim=1), nan=400.0)
@@ -276,25 +264,28 @@ class MazeArena:
         self.node_pos += clamped_wave_vel * dt
         self.node_pos = torch.nan_to_num(self.node_pos, nan=400.0)
 
-        # PBD-Ограничитель узлов от стен лабиринта
+        # RIGID PBD ZERO WALL PENETRATION CONSTRAINT
         node_gx = ((self.node_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
         node_gy = ((self.node_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
         inside_wall = self.static_walls[0, 0, node_gy, node_gx] > 0.2
 
         if inside_wall.any():
-            center_vec = torch.tensor([ARENA_WIDTH / 2.0, HEIGHT / 2.0], device=DEVICE) - self.node_pos
-            center_dir = center_vec / (torch.norm(center_vec, dim=-1, keepdim=True) + 1e-5)
-            push_back = center_dir * 18.0 * dt * 60.0
-            self.node_pos = torch.where(inside_wall.unsqueeze(-1), self.node_pos + push_back, self.node_pos)
+            gx_sample = self.wall_grad_x[node_gy, node_gx]
+            gy_sample = self.wall_grad_y[node_gy, node_gx]
+            grad_mag = torch.sqrt(gx_sample**2 + gy_sample**2 + 1e-5)
+            
+            push_x = -gx_sample / grad_mag
+            push_y = -gy_sample / grad_mag
+            push_dir = torch.stack([push_x, push_y], dim=-1)
+            
+            # Revert penetrating nodes to previous valid position and push away along negative wall gradient
+            self.node_pos = torch.where(inside_wall.unsqueeze(-1), prev_node_pos + push_dir * 3.0, self.node_pos)
 
         self.node_pos[..., 0].clamp_(40.0, ARENA_WIDTH - 40.0)
         self.node_pos[..., 1].clamp_(40.0, HEIGHT - 40.0)
 
-        # ПРОВЕРКА ПОБЕДЫ В ЛАБИРИНТЕ ИЛИ БОСС-ФАЙТЕ
-        if not self.is_boss_stage and torch.norm(com_flat[0] - self.exit_pos).item() < 45.0:
+        if torch.norm(com_flat[0] - self.exit_pos).item() < 45.0:
             self.winner = "NEURO-MAZE CLEARED!"
-        elif self.is_boss_stage and not any(self.team[~self.is_dead] == 1):
-            self.winner = "BOSS ANNIHILATED!"
 
         com_flat_np = self.node_pos.mean(dim=1).cpu().numpy()
         is_dead_np = self.is_dead.cpu().numpy()

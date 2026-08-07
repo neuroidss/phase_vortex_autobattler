@@ -46,7 +46,6 @@ class BossFightArena:
         self._generate_matchup(master_seed, ally_squad_configs)
         self.N = len(self.actors)
 
-        # Mark Actor 0 on Team 0 as the FreeEEG16 BCI Universal Avatar
         if self.N > 0:
             self.actors[0].is_player = True
 
@@ -71,7 +70,6 @@ class BossFightArena:
         self.power = torch.tensor([a.power for a in self.actors], device=DEVICE, dtype=torch.float32)
         
         self.node_phases = (torch.rand((self.N, 16), device=DEVICE) * 2.0 - 1.0) * math.pi
-        self.cooldown = torch.zeros(self.N, device=DEVICE)
         self.channel_timer = torch.zeros(self.N, device=DEVICE)
         self.prediction_error = torch.zeros(self.N, device=DEVICE)
         self.recent_damage_dealt = torch.zeros(self.N, device=DEVICE)
@@ -100,7 +98,6 @@ class BossFightArena:
             if len(self.combat_log) > 8: self.combat_log.pop(0)
 
     def _generate_matchup(self, seed, ally_squad_configs=None):
-        # 1. Spawn Active Alliance Squad
         if ally_squad_configs:
             spawn_y_positions = [400, 450, 150, 320, 500, 580, 300, 200]
             for i, cfg in enumerate(ally_squad_configs[:8]):
@@ -125,7 +122,6 @@ class BossFightArena:
                 col_b = int(180 + (len(cfg["name"]) * FEIGENBAUM_DELTA * 31) % 75)
                 self.actors.append(SoftbodyActor(cfg["pos"], 0, (0, col_g, col_b), cfg["name"], cfg["style"], cfg["weapon"], cfg["creature"], cfg["level"], 90))
 
-        # 2. Spawn Dynamic Enemy Horde (Scaling with Stage)
         weapons = ["Sword", "Bow", "Magic", "Heal", "Shield", "Shuriken"]
         creatures = ["Dendro", "Necro", "Demon", "Furry", "Human", "Angel"]
         enemy_styles = ["Fighter", "Fighter", "Mage", "Healer", "Tank", "Fighter", "Mage", "Tank"]
@@ -154,7 +150,6 @@ class BossFightArena:
             self.transition_timer -= dt
             return
 
-        self.cooldown = torch.clamp(self.cooldown - dt, min=0.0)
         self.channel_timer = torch.clamp(self.channel_timer - dt, min=0.0)
 
         com_flat = torch.nan_to_num(self.node_pos.mean(dim=1), nan=400.0)
@@ -238,11 +233,15 @@ class BossFightArena:
         self.u = self.solver.advect(self.u, self.u, self.v, dt)
         self.v = self.solver.advect(self.v, self.u, self.v, dt)
 
-        # Team self-harm protection
+        # Team self-harm protection fixing the tensor shape mismatch
+        node_gx_a = ((self.node_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
+        node_gy_a = ((self.node_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
+        flat_node_idx_16 = node_gy_a * COMPUTE_RES + node_gx_a
+
         for t_id in [0, 1]:
             team_nodes = (self.team.unsqueeze(1).expand(self.N, 16) == t_id) & valid_mask.unsqueeze(1)
             flat_team_mask = team_nodes.reshape(-1)
-            active_node_indices = flat_com_idx[flat_team_mask]
+            active_node_indices = flat_node_idx_16.view(-1)[flat_team_mask]
             if active_node_indices.numel() > 0:
                 enemy_t = 1 - t_id
                 self.psi[0, L_SUP, :, B_LGAM:B_HGAM+1, enemy_t].view(2, 3, -1)[:, :, active_node_indices] *= 0.05
