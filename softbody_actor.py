@@ -67,7 +67,7 @@ class SoftbodyActor:
         com = self.pin_pos.mean(dim=0)
         dx_local = self.pin_pos[:, 0] - com[0]
         dy_local = self.pin_pos[:, 1] - com[1]
-        cross_cov = torch.sum(self.pin_y * dx_local - self.pin_x * dy_local)
+        cross_cov = torch.sum(self.pin_x * dy_local - self.pin_y * dx_local)
         dot_cov = torch.sum(self.pin_x * dx_local + self.pin_y * dy_local) + 1e-5
         raw_angle = torch.atan2(cross_cov, dot_cov).item()
         angle_diff = (raw_angle - self.angle + math.pi) % (2 * math.pi) - math.pi

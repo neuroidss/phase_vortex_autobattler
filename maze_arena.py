@@ -8,7 +8,7 @@ from config import *
 from fluid_solver import SafeComplexLaminarFluidSolver
 from softbody_actor import SoftbodyActor
 from ai_tactics import process_connectome_kinematics
-from tactics_bci import bci_controller
+from tactics_bci import bci_controller, BCI_FEATURES
 
 from vortex_maze import PythonMaze
 from vortex_obstacles import init_arena_obstacles
@@ -41,7 +41,13 @@ class MazeArena:
         inner_obs, outer_obs = init_arena_obstacles(self.solver.grid_x, self.solver.grid_y, self.maze.grid, COMPUTE_RES, DEVICE)
         self.static_walls = torch.clamp(inner_obs + outer_obs, 0.0, 1.0)
 
-        pad_w = F.pad(self.static_walls, (1, 1, 1, 1), mode='replicate')
+        # Distance-blurred wall field for smooth, continuous non-zero gradients everywhere
+        wall_blur = self.static_walls.clone()
+        for _ in range(4):
+            wall_blur = F.avg_pool2d(wall_blur, kernel_size=5, stride=1, padding=2)
+        self.wall_dist_field = wall_blur[0, 0]
+
+        pad_w = F.pad(self.wall_dist_field.unsqueeze(0).unsqueeze(0), (1, 1, 1, 1), mode='replicate')
         self.wall_grad_x = 0.5 * (pad_w[0, 0, 1:-1, 2:] - pad_w[0, 0, 1:-1, :-2])
         self.wall_grad_y = 0.5 * (pad_w[0, 0, 2:, 1:-1] - pad_w[0, 0, :-2, 1:-1])
 
@@ -106,7 +112,6 @@ class MazeArena:
         self.flank_angle_offset = torch.zeros(self.N, device=DEVICE)
         self.action_states = ["IDLE"] * self.N
 
-        self.ghost_angle = -math.pi / 2.0
         self.ghost_magnitude = 0.0
         self.is_veto_active = False
 
@@ -120,8 +125,6 @@ class MazeArena:
         if self.winner is not None:
             self.transition_timer -= dt
             return
-
-        prev_node_pos = self.node_pos.clone()
 
         self.channel_timer = torch.clamp(self.channel_timer - dt, min=0.0)
 
@@ -197,7 +200,8 @@ class MazeArena:
         
         self.u, self.v, singularity_mask = self.solver.apply_3d_vortex_stretching(self.u, self.v, dt)
 
-        dynamic_walls = torch.clamp(self.static_walls + deep_inhibition.view(1, 1, COMPUTE_RES, COMPUTE_RES) * 0.40, 0.0, 1.0)
+        dynamic_inhibition = (deep_inhibition * 0.40).view(1, 1, COMPUTE_RES, COMPUTE_RES) if BCI_FEATURES.get(4, False) else 0.0
+        dynamic_walls = torch.clamp(self.static_walls + dynamic_inhibition, 0.0, 1.0)
         self.u, self.v = self.solver.project(self.u, self.v, dynamic_walls)
         
         psi_advected = self.solver.advect(self.psi.view(1, 64, COMPUTE_RES, COMPUTE_RES), self.u, self.v, dt)
@@ -213,14 +217,13 @@ class MazeArena:
 
         node_u = torch.nan_to_num(F.grid_sample(self.u, node_uv_4d, align_corners=True).squeeze().view(self.N, 16), nan=0.0)
         node_v = torch.nan_to_num(F.grid_sample(self.v, node_uv_4d, align_corners=True).squeeze().view(self.N, 16), nan=0.0)
-        fluid_drift = torch.stack([node_u, node_v], dim=2) * 15.0
+        fluid_drift = torch.stack([node_u, node_v], dim=2) * KINEMATICS_PHYSICS_CONFIG.get("FLUID_DRIFT_GAIN", 15.0)
 
-        local_pos = self.node_pos - com_flat.unsqueeze(1)
-        cross_cov = torch.sum(IDEAL_SHAPE[:, 1].unsqueeze(0) * local_pos[:, :, 0] - IDEAL_SHAPE[:, 0].unsqueeze(0) * local_pos[:, :, 1], dim=1)
-        dot_cov = torch.sum(IDEAL_SHAPE[:, 0].unsqueeze(0) * local_pos[:, :, 0] + IDEAL_SHAPE[:, 1].unsqueeze(0) * local_pos[:, :, 1], dim=1) + 1e-5
-        angles = torch.atan2(cross_cov, dot_cov)
+        # Build ideal shape template rotated by actor's facing angle
+        actor_angles = torch.tensor([a.angle for a in self.actors], device=DEVICE)
+        cos_a = torch.cos(actor_angles).unsqueeze(1)
+        sin_a = torch.sin(actor_angles).unsqueeze(1)
 
-        cos_a, sin_a = torch.cos(angles).unsqueeze(1), torch.sin(angles).unsqueeze(1)
         rot_x = IDEAL_SHAPE[:, 0].unsqueeze(0) * cos_a - IDEAL_SHAPE[:, 1].unsqueeze(0) * sin_a
         rot_y = IDEAL_SHAPE[:, 0].unsqueeze(0) * sin_a + IDEAL_SHAPE[:, 1].unsqueeze(0) * cos_a
         ideal_pos_all = com_flat.unsqueeze(1) + torch.stack([rot_x, rot_y], dim=2)
@@ -233,7 +236,8 @@ class MazeArena:
         node_coherence.scatter_add_(1, edge_j_exp_1d, edge_sync)
         node_coherence /= 15.0 
         
-        holographic_well_depth = 25.0 * torch.clamp(node_coherence + 0.35, 0.0, 1.0)
+        well_depth = KINEMATICS_PHYSICS_CONFIG.get("HOLOGRAPHIC_WELL_DEPTH", 25.0)
+        holographic_well_depth = well_depth * torch.clamp(node_coherence + 0.35, 0.0, 1.0)
         f_holographic_well = (ideal_pos_all - self.node_pos) * holographic_well_depth.unsqueeze(2)
 
         pos_i = self.node_pos[:, self.edge_i, :]
@@ -243,7 +247,8 @@ class MazeArena:
         direction = d_vec / d_curr.unsqueeze(2)
         
         wave_standing_phase = torch.sin(math.pi * torch.clamp(d_curr / (self.rest_len + 1e-5), 0.1, 2.5))
-        bjerknes_force_mag = 60.0 * edge_sync * self.edge_intact.float()
+        bjerknes_mag = KINEMATICS_PHYSICS_CONFIG.get("BJERKNES_FORCE_MAGNITUDE", 60.0)
+        bjerknes_force_mag = bjerknes_mag * edge_sync * self.edge_intact.float()
         bjerknes_forces = direction * bjerknes_force_mag.unsqueeze(2)
         
         total_wave_force = torch.zeros((self.N, 16, 2), device=DEVICE)
@@ -257,12 +262,13 @@ class MazeArena:
         wave_velocity = torch.nan_to_num(wave_velocity, nan=0.0)
         
         vel_mag = torch.norm(wave_velocity, dim=2, keepdim=True) + 1e-5
-        max_wave_speed = 160.0 
+        max_wave_speed = KINEMATICS_PHYSICS_CONFIG.get("MAX_WAVE_SPEED", 160.0)
         clamped_wave_vel = torch.where(vel_mag > max_wave_speed, wave_velocity * (max_wave_speed / vel_mag), wave_velocity)
         
         self.node_pos += clamped_wave_vel * dt
         self.node_pos = torch.nan_to_num(self.node_pos, nan=400.0)
 
+        # Continuous distance-field wall ejection preserving tangential sliding velocity
         node_gx = ((self.node_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
         node_gy = ((self.node_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
         inside_wall = self.static_walls[0, 0, node_gy, node_gx] > 0.2
@@ -274,9 +280,10 @@ class MazeArena:
             
             push_x = -gx_sample / grad_mag
             push_y = -gy_sample / grad_mag
-            push_dir = torch.stack([push_x, push_dir], dim=-1) if 'push_dir' in locals() else torch.stack([push_x, push_y], dim=-1)
+            push_dir = torch.stack([push_x, push_y], dim=-1)
             
-            self.node_pos = torch.where(inside_wall.unsqueeze(-1), prev_node_pos + push_dir * 3.0, self.node_pos)
+            pushed_pos = self.node_pos + push_dir * 4.0
+            self.node_pos = torch.where(inside_wall.unsqueeze(-1), pushed_pos, self.node_pos)
 
         self.node_pos[..., 0].clamp_(40.0, ARENA_WIDTH - 40.0)
         self.node_pos[..., 1].clamp_(40.0, HEIGHT - 40.0)
@@ -292,8 +299,3 @@ class MazeArena:
             act.pos = com_flat_np[i]
             act.is_dead = bool(is_dead_np[i])
             act.current_action = self.action_states[i]
-            
-            # --- CAMERA ANGLE DIRECT FROM NODE COVARIANCE ---
-            act.angle = angles[i].item()
-            if i == 0:
-                self.ghost_angle = act.angle

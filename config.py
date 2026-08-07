@@ -20,6 +20,49 @@ CAMERA_TRACK_PLAYER = True  # Keep camera centered on player avatar
 CAMERA_ZOOM = 1.0           # Camera zoom level
 AI_ASSIST_DEFAULT = False   # If False, 100% pure manual control. AI will NOT move or attack for the player.
 
+# ---------------------------------------------------------
+# KINEMATICS & CONNECTOME PHYSICS CONFIGURATION
+# Exposing all physics tuning constants in one central dictionary
+# ---------------------------------------------------------
+KINEMATICS_PHYSICS_CONFIG = {
+    # Movement & Velocity Speeds
+    "BASE_SWIM_SPEED": 180.0,            # Base translation movement speed multiplier
+    "DRY_MODE_SPEED": 220.0,             # Movement speed in Dry Kinematics Debug mode
+    "FLUID_DRIFT_GAIN": 15.0,            # Fluid advection drift influence on softbody nodes
+    "MAX_WAVE_SPEED": 160.0,             # Maximum wave velocity clamp for softbody nodes
+
+    # Holographic Well & Cohesion
+    "HOLOGRAPHIC_WELL_DEPTH": 25.0,      # Cohesion spring well depth keeping 16 nodes in shape
+    "BJERKNES_FORCE_MAGNITUDE": 60.0,    # Standing wave Bjerknes force between connected edges
+
+    # Steering & Rotation
+    "TORQUE_GAIN": 25.0,                 # Tangential torque gain for 120-edge connectome phase steering
+    "TRANSLATION_GAIN": 2.5,             # Translation gain for 120-edge connectome phase propulsion
+    "EDGE_JET_THRUST": 65.0,             # Jet thrust emitted into fluid solver from active edges
+
+    # BCI Feature Default Toggles
+    "CONTROL_ORIENTATION_MODE": 1,       # 0: SCREEN-RELATIVE 2D (DIRECT), 1: HEADING-LOCKED
+    "DRY_MODE": False,                   # If True, bypasses fluid drift for direct rigid kinematics
+}
+
+# ---------------------------------------------------------
+# BCI & CONTROL DEFAULTS (Configurable in config.py)
+# ---------------------------------------------------------
+DEFAULT_CONTROL_ORIENTATION_MODE = KINEMATICS_PHYSICS_CONFIG["CONTROL_ORIENTATION_MODE"]
+DEFAULT_DRY_MODE = KINEMATICS_PHYSICS_CONFIG["DRY_MODE"]
+
+DEFAULT_BCI_FEATURES = {
+    1: False,  # PROCRUSTES_SPIN (Auto-Template Rotation)
+    2: False,  # THETA_VETO (Hard freeze on ERN)
+    3: False,  # NULL_SPACE (Orthogonal sliding projection on error)
+    4: False,  # VISCOSITY (Non-linear damping based on error magnitude)
+    5: False,  # ENTROPY_GATE (Freeze on phase chaos)
+    6: False,  # KURAMOTO_DESYNC (Physical phase collapse on error)
+    7: False,  # DOPAMINERGIC VIGOR (RewP Speed+)
+    8: False,  # BETA_REBOUND (PMBR Lock - Freeze on task complete)
+    9: False,  # PAC_MANIFOLD (Sharp Theta-Gamma von Mises phase sorting)
+}
+
 # CLI INPUT MODE PARSING
 CLI_INPUT_MODE = "auto"
 for arg in sys.argv:
@@ -64,13 +107,11 @@ WEAPON_CONFIGS = {
         "power_mult": 1.25, "dps_weight": 1.20, "hps_weight": 0.00,
         "cooldown": 0.85, "active_window": 0.06, "type": "ranged",
         "engage_range": 520.0, "min_range": 180.0, "spawn_offset": 30.0,
-        # 5x Projectile Velocity Increase: Solitons fly across entire arena with huge range clearance
         "base_effect_radius": 1, "base_wave_power": 45.0, "base_velocity": 16000.0,
     },
     "Shuriken": {
         "power_mult": 1.30, "dps_weight": 1.30, "hps_weight": 0.00,
         "cooldown": 0.55, "active_window": 0.06, "type": "ranged",
-        # Standing distance 1/3 closer (180->120, 80->55), Projectile velocity 1/3 further (2200->2930)
         "engage_range": 120.0, "min_range": 55.0, "spawn_offset": 25.0,
         "base_effect_radius": 1, "base_wave_power": 25.0, "base_velocity": 2930.0,
         "backdodge_impulse": 240.0 
@@ -90,7 +131,6 @@ WEAPON_CONFIGS = {
     "Heal": {
         "power_mult": 1.15, "dps_weight": 0.00, "hps_weight": 0.85,
         "cooldown": 1.1, "active_window": 1.0, "type": "support",
-        # Standing distance reduced 2x (360->180, 120->60) so healers stay close behind tanks without blocking allies
         "engage_range": 180.0, "min_range": 60.0, "spawn_offset": 20.0,
         "base_effect_radius": 3, "base_wave_power": 35.0, "base_velocity": 700.0,
     }

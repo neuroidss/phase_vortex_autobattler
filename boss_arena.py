@@ -8,7 +8,7 @@ from config import *
 from fluid_solver import SafeComplexLaminarFluidSolver
 from softbody_actor import SoftbodyActor
 from ai_tactics import process_connectome_kinematics
-from tactics_bci import bci_controller
+from tactics_bci import bci_controller, BCI_FEATURES
 
 PIN_X = torch.tensor(PIN_X_BASE, device=DEVICE) * 1.5
 PIN_Y = torch.tensor(PIN_Y_BASE, device=DEVICE) * 1.5
@@ -36,7 +36,16 @@ class BossFightArena:
         y, x = self.solver.grid_y, self.solver.grid_x
         self.static_walls = ((torch.abs(x) > 0.94) | (torch.abs(y) > 0.94)).float().view(1, 1, COMPUTE_RES, COMPUTE_RES)
         self.wall_color = torch.tensor([50, 15, 60], dtype=torch.uint8, device=DEVICE).view(3, 1)
-        
+
+        wall_blur = self.static_walls.clone()
+        for _ in range(4):
+            wall_blur = F.avg_pool2d(wall_blur, kernel_size=5, stride=1, padding=2)
+        self.wall_dist_field = wall_blur[0, 0]
+
+        pad_w = F.pad(self.wall_dist_field.unsqueeze(0).unsqueeze(0), (1, 1, 1, 1), mode='replicate')
+        self.wall_grad_x = 0.5 * (pad_w[0, 0, 1:-1, 2:] - pad_w[0, 0, 1:-1, :-2])
+        self.wall_grad_y = 0.5 * (pad_w[0, 0, 2:, 1:-1] - pad_w[0, 0, :-2, 1:-1])
+
         self.actors = []
         self.damage_numbers = []
         self.combat_log = []
@@ -89,7 +98,6 @@ class BossFightArena:
         self.flank_angle_offset = torch.zeros(self.N, device=DEVICE)
         self.action_states = ["IDLE"] * self.N
 
-        self.ghost_angle = -math.pi / 2.0
         self.ghost_magnitude = 0.0
         self.is_veto_active = False
 
@@ -225,7 +233,8 @@ class BossFightArena:
         
         self.u, self.v, singularity_mask = self.solver.apply_3d_vortex_stretching(self.u, self.v, dt)
 
-        dynamic_walls = torch.clamp(self.static_walls + deep_inhibition.view(1, 1, COMPUTE_RES, COMPUTE_RES) * 0.40, 0.0, 1.0)
+        dynamic_inhibition = (deep_inhibition * 0.40).view(1, 1, COMPUTE_RES, COMPUTE_RES) if BCI_FEATURES.get(4, False) else 0.0
+        dynamic_walls = torch.clamp(self.static_walls + dynamic_inhibition, 0.0, 1.0)
         self.u, self.v = self.solver.project(self.u, self.v, dynamic_walls)
         
         psi_advected = self.solver.advect(self.psi.view(1, 64, COMPUTE_RES, COMPUTE_RES), self.u, self.v, dt)
@@ -234,59 +243,20 @@ class BossFightArena:
         self.u = self.solver.advect(self.u, self.u, self.v, dt)
         self.v = self.solver.advect(self.v, self.u, self.v, dt)
 
-        node_gx_a = ((self.node_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
-        node_gy_a = ((self.node_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
-        flat_node_idx_16 = node_gy_a * COMPUTE_RES + node_gx_a
-
-        for t_id in [0, 1]:
-            team_nodes = (self.team.unsqueeze(1).expand(self.N, 16) == t_id) & valid_mask.unsqueeze(1)
-            flat_team_mask = team_nodes.reshape(-1)
-            active_node_indices = flat_node_idx_16.view(-1)[flat_team_mask]
-            if active_node_indices.numel() > 0:
-                enemy_t = 1 - t_id
-                self.psi[0, L_SUP, :, B_LGAM:B_HGAM+1, enemy_t].view(2, 3, -1)[:, :, active_node_indices] *= 0.05
-
-        node_uv_4d = torch.clamp((self.node_pos / torch.tensor([ARENA_WIDTH, HEIGHT], device=DEVICE)) * 2.0 - 1.0, -1.0, 1.0).view(1, 1, self.N * 16, 2)
-
-        enemy_gamma_t0 = Amp[L_SUP, B_LGAM:B_HGAM+1, 1].sum(dim=0).view(1, 1, COMPUTE_RES, COMPUTE_RES)
-        enemy_gamma_t1 = Amp[L_SUP, B_LGAM:B_HGAM+1, 0].sum(dim=0).view(1, 1, COMPUTE_RES, COMPUTE_RES)
-        
-        dmg_t0 = F.grid_sample(enemy_gamma_t0, node_uv_4d, align_corners=True).squeeze().view(self.N, 16).mean(dim=1)
-        dmg_t1 = F.grid_sample(enemy_gamma_t1, node_uv_4d, align_corners=True).squeeze().view(self.N, 16).mean(dim=1)
-        s_dmg = torch.where(self.team == 0, dmg_t0, dmg_t1)
-
-        heal_t0 = Amp[L_SUP, B_THETA, 0].view(1, 1, COMPUTE_RES, COMPUTE_RES)
-        heal_t1 = Amp[L_SUP, B_THETA, 1].view(1, 1, COMPUTE_RES, COMPUTE_RES)
-        
-        h_t0 = F.grid_sample(heal_t0, node_uv_4d, align_corners=True).squeeze().view(self.N, 16).mean(dim=1)
-        h_t1 = F.grid_sample(heal_t1, node_uv_4d, align_corners=True).squeeze().view(self.N, 16).mean(dim=1)
-        s_heal = torch.where(self.team == 0, h_t0, h_t1)
-
-        taken_dmg = torch.where(s_dmg > 0.2, s_dmg * COMBAT_BALANCE_CONFIG["DAMAGE_SCALE_BASE"] * 100.0 * dt, torch.tensor(0.0, device=DEVICE))
-        taken_heal = torch.where((s_heal > 0.2) & (self.hp < 1.0), s_heal * COMBAT_BALANCE_CONFIG["BASE_HEAL_RATE"] * dt, torch.tensor(0.0, device=DEVICE))
-
-        taken_dmg = torch.where(self.is_dead, torch.tensor(0.0, device=DEVICE), taken_dmg)
-        taken_heal = torch.where(self.is_dead, torch.tensor(0.0, device=DEVICE), taken_heal)
-
-        is_t0 = (self.team == 0)
-        self.recent_damage_dealt += torch.where(is_t0, (dmg_t1 * taken_dmg).sum(), (dmg_t0 * taken_dmg).sum())
-
-        self.hp = torch.clamp(self.hp - taken_dmg + taken_heal, 0.0, 1.0)
-        self.is_dead = self.hp <= 0.005
-
         edge_sync = process_connectome_kinematics(self, dt, eeg_c0_spectrum, eeg_freqs, ai_assist)
 
         com_flat = torch.nan_to_num(self.node_pos.mean(dim=1), nan=400.0)
+        node_uv_4d = torch.clamp((self.node_pos / torch.tensor([ARENA_WIDTH, HEIGHT], device=DEVICE)) * 2.0 - 1.0, -1.0, 1.0).view(1, 1, self.N * 16, 2)
+
         node_u = torch.nan_to_num(F.grid_sample(self.u, node_uv_4d, align_corners=True).squeeze().view(self.N, 16), nan=0.0)
         node_v = torch.nan_to_num(F.grid_sample(self.v, node_uv_4d, align_corners=True).squeeze().view(self.N, 16), nan=0.0)
-        fluid_drift = torch.stack([node_u, node_v], dim=2) * 15.0
+        fluid_drift = torch.stack([node_u, node_v], dim=2) * KINEMATICS_PHYSICS_CONFIG.get("FLUID_DRIFT_GAIN", 15.0)
 
-        local_pos = self.node_pos - com_flat.unsqueeze(1)
-        cross_cov = torch.sum(IDEAL_SHAPE[:, 1].unsqueeze(0) * local_pos[:, :, 0] - IDEAL_SHAPE[:, 0].unsqueeze(0) * local_pos[:, :, 1], dim=1)
-        dot_cov = torch.sum(IDEAL_SHAPE[:, 0].unsqueeze(0) * local_pos[:, :, 0] + IDEAL_SHAPE[:, 1].unsqueeze(0) * local_pos[:, :, 1], dim=1) + 1e-5
-        angles = torch.atan2(cross_cov, dot_cov)
+        # Build ideal shape template rotated by actor's facing angle
+        actor_angles = torch.tensor([a.angle for a in self.actors], device=DEVICE)
+        cos_a = torch.cos(actor_angles).unsqueeze(1)
+        sin_a = torch.sin(actor_angles).unsqueeze(1)
 
-        cos_a, sin_a = torch.cos(angles).unsqueeze(1), torch.sin(angles).unsqueeze(1)
         rot_x = IDEAL_SHAPE[:, 0].unsqueeze(0) * cos_a - IDEAL_SHAPE[:, 1].unsqueeze(0) * sin_a
         rot_y = IDEAL_SHAPE[:, 0].unsqueeze(0) * sin_a + IDEAL_SHAPE[:, 1].unsqueeze(0) * cos_a
         ideal_pos_all = com_flat.unsqueeze(1) + torch.stack([rot_x, rot_y], dim=2)
@@ -299,7 +269,8 @@ class BossFightArena:
         node_coherence.scatter_add_(1, edge_j_exp_1d, edge_sync)
         node_coherence /= 15.0 
         
-        holographic_well_depth = 25.0 * torch.clamp(node_coherence + 0.35, 0.0, 1.0)
+        well_depth = KINEMATICS_PHYSICS_CONFIG.get("HOLOGRAPHIC_WELL_DEPTH", 25.0)
+        holographic_well_depth = well_depth * torch.clamp(node_coherence + 0.35, 0.0, 1.0)
         f_holographic_well = (ideal_pos_all - self.node_pos) * holographic_well_depth.unsqueeze(2)
 
         pos_i = self.node_pos[:, self.edge_i, :]
@@ -309,7 +280,8 @@ class BossFightArena:
         direction = d_vec / d_curr.unsqueeze(2)
         
         wave_standing_phase = torch.sin(math.pi * torch.clamp(d_curr / (self.rest_len + 1e-5), 0.1, 2.5))
-        bjerknes_force_mag = 60.0 * edge_sync * self.edge_intact.float()
+        bjerknes_mag = KINEMATICS_PHYSICS_CONFIG.get("BJERKNES_FORCE_MAGNITUDE", 60.0)
+        bjerknes_force_mag = bjerknes_mag * edge_sync * self.edge_intact.float()
         bjerknes_forces = direction * bjerknes_force_mag.unsqueeze(2)
         
         total_wave_force = torch.zeros((self.N, 16, 2), device=DEVICE)
@@ -323,11 +295,29 @@ class BossFightArena:
         wave_velocity = torch.nan_to_num(wave_velocity, nan=0.0)
         
         vel_mag = torch.norm(wave_velocity, dim=2, keepdim=True) + 1e-5
-        max_wave_speed = 160.0 
+        max_wave_speed = KINEMATICS_PHYSICS_CONFIG.get("MAX_WAVE_SPEED", 160.0)
         clamped_wave_vel = torch.where(vel_mag > max_wave_speed, wave_velocity * (max_wave_speed / vel_mag), wave_velocity)
         
         self.node_pos += clamped_wave_vel * dt
         self.node_pos = torch.nan_to_num(self.node_pos, nan=400.0)
+
+        # Smooth normal wall ejection while preserving tangential sliding velocity
+        node_gx = ((self.node_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
+        node_gy = ((self.node_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
+        inside_wall = self.static_walls[0, 0, node_gy, node_gx] > 0.2
+
+        if inside_wall.any():
+            gx_sample = self.wall_grad_x[node_gy, node_gx]
+            gy_sample = self.wall_grad_y[node_gy, node_gx]
+            grad_mag = torch.sqrt(gx_sample**2 + gy_sample**2 + 1e-5)
+            
+            push_x = -gx_sample / grad_mag
+            push_y = -gy_sample / grad_mag
+            push_dir = torch.stack([push_x, push_y], dim=-1)
+            
+            pushed_pos = self.node_pos + push_dir * 4.0
+            self.node_pos = torch.where(inside_wall.unsqueeze(-1), pushed_pos, self.node_pos)
+
         self.node_pos[..., 0].clamp_(40.0, ARENA_WIDTH - 40.0)
         self.node_pos[..., 1].clamp_(40.0, HEIGHT - 40.0)
 
@@ -339,11 +329,6 @@ class BossFightArena:
             act.pos = com_flat_np[i]
             act.is_dead = bool(is_dead_np[i])
             act.current_action = self.action_states[i]
-            
-            # --- CAMERA ANGLE DIRECT FROM NODE COVARIANCE ---
-            act.angle = angles[i].item()
-            if i == 0:
-                self.ghost_angle = act.angle
 
         if not any(self.team[~self.is_dead] == 0): 
             self.winner = "Team 1 (Horde)"

@@ -92,31 +92,19 @@ class GameRenderer:
                     n_col = (255, 220, 50) if n in [2, 5, 10, 13] else act.color
                 pygame.draw.circle(self.screen, n_col, pn, 4)
 
-        # --- 4. TENSOR CLOUD RAYS / LASER INTENT ---
+        # --- 4. RAW UNFILTERED BCI INTENT LASER ARROW ---
         laser_col = bci_controller.inner_color
         pygame.draw.circle(self.screen, (0, 255, 230), (scx, scy), 14)
         pygame.draw.circle(self.screen, (255, 255, 255), (scx, scy), 5)
 
-        if hasattr(bci_controller, 'node_forces_16_x'):
-            n_fx = bci_controller.node_forces_16_x.cpu().numpy()
-            n_fy = bci_controller.node_forces_16_y.cpu().numpy()
-            for n_idx in range(16):
-                pn = camera.world_to_screen(pos_cpu[0, n_idx, 0], pos_cpu[0, n_idx, 1], p_cx, p_cy, c_a, s_a, mode)
-                ray_len = math.hypot(n_fx[n_idx], n_fy[n_idx]) * 35.0
-                if ray_len > 1.0:
-                    r_angle = math.atan2(n_fx[n_idx], n_fy[n_idx])
-                    ray_end_world_x = pos_cpu[0, n_idx, 0] + math.cos(r_angle) * min(45.0, ray_len)
-                    ray_end_world_y = pos_cpu[0, n_idx, 1] + math.sin(r_angle) * min(45.0, ray_len)
-                    rx_scr, ry_scr = camera.world_to_screen(ray_end_world_x, ray_end_world_y, p_cx, p_cy, c_a, s_a, mode)
-                    pygame.draw.line(self.screen, (0, 255, 255), pn, (rx_scr, ry_scr), 2)
-                    pygame.draw.circle(self.screen, (0, 255, 255), (rx_scr, ry_scr), 3)
-        else:
-            laser_len = 70.0
+        if bci_controller.ghost_magnitude > 0.001:
+            laser_len = min(90.0, max(35.0, bci_controller.ghost_magnitude * 40.0))
             l_world_x = p_cx + math.cos(bci_controller.ghost_angle) * laser_len
             l_world_y = p_cy + math.sin(bci_controller.ghost_angle) * laser_len
             lx_scr, ly_scr = camera.world_to_screen(l_world_x, l_world_y, p_cx, p_cy, c_a, s_a, mode)
-            pygame.draw.line(self.screen, laser_col, (scx, scy), (lx_scr, ly_scr), 3)
-            pygame.draw.circle(self.screen, laser_col, (lx_scr, ly_scr), 6)
+            pygame.draw.line(self.screen, laser_col, (scx, scy), (lx_scr, ly_scr), 4)
+            pygame.draw.circle(self.screen, laser_col, (lx_scr, ly_scr), 7)
+            pygame.draw.circle(self.screen, (255, 255, 255), (lx_scr, ly_scr), 3)
 
     def draw_ui(self, arena, camera, clock, input_status_str, active_location, input_manager):
         status_color = bci_controller.inner_color
@@ -144,14 +132,19 @@ class GameRenderer:
         smr_val = bci_controller.smr_ratio
         ent_val = bci_controller.phase_entropy
         vis_val = bci_controller.fluid_viscosity
+        tq_val  = bci_controller.last_tq
+        p_angle_deg = math.degrees(arena.actors[0].angle) if len(arena.actors) > 0 else 0.0
+
         self.screen.blit(self.font_small.render(f"PAC (Gamma/Theta) : {pac_val:.2f}", True, (0, 255, 200)), (sidebar_x + 15, 55))
         self.screen.blit(self.font_small.render(f"SMR Focus Ratio   : {smr_val:.2f}", True, (255, 215, 0)), (sidebar_x + 15, 70))
         self.screen.blit(self.font_small.render(f"Phase Entropy (H) : {ent_val:.2f}", True, (255, 100, 200)), (sidebar_x + 15, 85))
         self.screen.blit(self.font_small.render(f"Fluid Viscosity   : x{vis_val:.1f}", True, (100, 200, 255)), (sidebar_x + 15, 100))
+        self.screen.blit(self.font_small.render(f"Avatar Angle     : {p_angle_deg:+.1f}°", True, (255, 255, 100)), (sidebar_x + 15, 115))
+        self.screen.blit(self.font_small.render(f"Torque Output    : {tq_val:+.3f}", True, (255, 150, 255)), (sidebar_x + 15, 130))
 
-        self.screen.blit(self.font_med.render("--- COMPOSABLE BCI LAYERS ---", True, (0, 255, 200)), (sidebar_x + 15, 120))
+        self.screen.blit(self.font_med.render("--- COMPOSABLE BCI LAYERS ---", True, (0, 255, 200)), (sidebar_x + 15, 150))
 
-        y_offset = 135
+        y_offset = 165
         self.screen.blit(self.font_small.render("[0] CLEAR ALL (RAW BETA DRIVE)", True, (150, 150, 150)), (sidebar_x + 15, y_offset))
         for feat_idx in range(1, 10):
             y_offset += 15
@@ -166,12 +159,12 @@ class GameRenderer:
         stat_dry = "[ON] " if is_on_dry else "[OFF]"
         self.screen.blit(self.font_small.render(f"{stat_dry} {FEATURE_NAMES['dry_mode']}", True, col_dry), (sidebar_x + 15, y_offset))
 
-        self.screen.blit(self.font_med.render("--- CONTROLS ---", True, (0, 255, 200)), (sidebar_x + 15, 290))
-        self.screen.blit(self.font_small.render("Press [M]: Load Labyrinth", True, (255, 255, 0)), (sidebar_x + 15, 305))
-        self.screen.blit(self.font_small.render("Press [B]: Load Boss Arena", True, (255, 255, 0)), (sidebar_x + 15, 320))
-        self.screen.blit(self.font_small.render("Press [C] / [4]: Toggle Camera", True, (255, 220, 0)), (sidebar_x + 15, 335))
-        self.screen.blit(self.font_small.render("Press [T]: Toggle Confirmation", True, (255, 100, 255)), (sidebar_x + 15, 350))
-        self.screen.blit(self.font_small.render("Press [TAB]: Toggle EEG / Gamepad", True, (255, 255, 255)), (sidebar_x + 15, 365))
+        self.screen.blit(self.font_med.render("--- CONTROLS ---", True, (0, 255, 200)), (sidebar_x + 15, 340))
+        self.screen.blit(self.font_small.render("Press [M]: Load Labyrinth", True, (255, 255, 0)), (sidebar_x + 15, 355))
+        self.screen.blit(self.font_small.render("Press [B]: Load Boss Arena", True, (255, 255, 0)), (sidebar_x + 15, 370))
+        self.screen.blit(self.font_small.render("Press [C] / [4]: Toggle Camera", True, (255, 220, 0)), (sidebar_x + 15, 385))
+        self.screen.blit(self.font_small.render("Press [T]: Toggle Confirmation", True, (255, 100, 255)), (sidebar_x + 15, 400))
+        self.screen.blit(self.font_small.render("Press [TAB]: Toggle EEG / Gamepad", True, (255, 255, 255)), (sidebar_x + 15, 415))
 
         if arena.winner is not None:
             overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)

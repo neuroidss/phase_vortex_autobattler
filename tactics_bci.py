@@ -2,7 +2,12 @@
 import math
 import torch
 import torch.nn.functional as F
-from config import PIN_X_BASE, PIN_Y_BASE, DEVICE, ARENA_WIDTH, HEIGHT, COMPUTE_RES, L_SUP, L_DEEP, B_HGAM, B_ALPHA, B_THETA, B_BETA, B_DELTA
+from config import (
+    PIN_X_BASE, PIN_Y_BASE, DEVICE, ARENA_WIDTH, HEIGHT, COMPUTE_RES,
+    L_SUP, L_DEEP, B_HGAM, B_ALPHA, B_THETA, B_BETA, B_DELTA,
+    CREATURE_CONFIGS, DEFAULT_CONTROL_ORIENTATION_MODE, DEFAULT_DRY_MODE, DEFAULT_BCI_FEATURES,
+    KINEMATICS_PHYSICS_CONFIG
+)
 from tactics_math import FLAT_STENCIL_OFFSETS, STENCIL_GAUSS_WEIGHTS
 
 IS_INNER_MASK = torch.tensor([
@@ -19,7 +24,34 @@ edge_j_base = torch.triu_indices(N_CH, N_CH, offset=1)[1].to(DEVICE)
 is_cross_pair = (IS_INNER_MASK[edge_i_base] != IS_INNER_MASK[edge_j_base])
 is_outer_pair = (~IS_INNER_MASK[edge_i_base]) & (~IS_INNER_MASK[edge_j_base])
 
-CONTROL_ORIENTATION_MODE = 0
+# Pre-compute full 3x3 Gram spatial un-mixing matrix for 120 normalized EEG pairwise coherences
+cx_setup = torch.tensor(PIN_X_BASE, dtype=torch.float32, device=DEVICE)
+cy_setup = torch.tensor(PIN_Y_BASE, dtype=torch.float32, device=DEVICE)
+
+raw_dX = cx_setup[edge_i_base] - cx_setup[edge_j_base]
+raw_dY = cy_setup[edge_i_base] - cy_setup[edge_j_base]
+raw_dTQ = (cx_setup[edge_i_base] * cy_setup[edge_j_base] - cy_setup[edge_i_base] * cx_setup[edge_j_base]) / 100.0
+
+dX_edges_setup = raw_dX / (torch.max(torch.abs(raw_dX)) + 1e-8)
+dY_edges_setup = raw_dY / (torch.max(torch.abs(raw_dY)) + 1e-8)
+dTQ_edges_setup = raw_dTQ / (torch.max(torch.abs(raw_dTQ)) + 1e-8)
+
+M_gram = torch.zeros((3, 3), dtype=torch.float32, device=DEVICE)
+M_gram[0, 0] = torch.sum(dX_edges_setup * dX_edges_setup)
+M_gram[0, 1] = torch.sum(dX_edges_setup * dY_edges_setup)
+M_gram[0, 2] = torch.sum(dX_edges_setup * dTQ_edges_setup)
+
+M_gram[1, 0] = M_gram[0, 1]
+M_gram[1, 1] = torch.sum(dY_edges_setup * dY_edges_setup)
+M_gram[1, 2] = torch.sum(dY_edges_setup * dTQ_edges_setup)
+
+M_gram[2, 0] = M_gram[0, 2]
+M_gram[2, 1] = M_gram[1, 2]
+M_gram[2, 2] = torch.sum(dTQ_edges_setup * dTQ_edges_setup)
+
+M_INV_3X3 = torch.linalg.inv(M_gram)
+
+CONTROL_ORIENTATION_MODE = DEFAULT_CONTROL_ORIENTATION_MODE
 
 def toggle_control_orientation_mode():
     """ Toggles camera orientation between Screen-Relative 2D and Heading-Locked Mode """
@@ -29,18 +61,10 @@ def toggle_control_orientation_mode():
     print(f"\n[CONTROL MODE] Switched to: {lbl}\n")
     return CONTROL_ORIENTATION_MODE
 
-# === COMPOSABLE BCI FEATURES (TOGGLES) ===
+# === COMPOSABLE BCI FEATURES (TOGGLES INITIALIZED FROM CONFIG) ===
 BCI_FEATURES = {
-    1: False, # PROCRUSTES_SPIN (Auto-Template Rotation)
-    2: False, # THETA_VETO (Hard freeze on ERN)
-    3: False, # NULL_SPACE (Orthogonal sliding projection on error)
-    4: False, # VISCOSITY (Non-linear damping based on error magnitude)
-    5: False, # ENTROPY_GATE (Freeze on phase chaos)
-    6: False, # KURAMOTO_DESYNC (Physical phase collapse on error)
-    7: False, # DOPA_VIGOR (Speed multiplier on Alpha RewP Confirmation)
-    8: False, # BETA_REBOUND (PMBR Lock - Freeze on task complete)
-    9: True,  # PAC_MANIFOLD (Sharp Theta-Gamma von Mises phase sorting)
-    "dry_mode": False # KINEMATIC DEBUG (Ignore fluids, rigid movement)
+    **DEFAULT_BCI_FEATURES,
+    "dry_mode": DEFAULT_DRY_MODE
 }
 
 FEATURE_NAMES = {
@@ -51,7 +75,7 @@ FEATURE_NAMES = {
     5: "[5] SHANNON ENTROPY GATING",
     6: "[6] KURAMOTO PHASE DESYNC",
     7: "[7] DOPAMINERGIC VIGOR (RewP Speed+)",
-    8: "[8] BETA REBOUND (PMBR Task-Lock)",
+    8: "[8] BETA REBOUND (PMBR Lock - Freeze on task complete)",
     9: "[9] SHARP PAC MANIFOLD (Von Mises)",
     "dry_mode": "[F] DRY KINEMATICS (Rigid Stick / Zero Fluid)"
 }
@@ -69,6 +93,7 @@ def toggle_feature(feat_idx):
 
 
 class BCIPhaseTopologyController:
+    """ Real-time 120-coherence GPU BCI Phase Topology Controller """
     def __init__(self):
         self.base_theta_div = 0.001
         self.base_gamma_rot = 0.001
@@ -76,7 +101,7 @@ class BCIPhaseTopologyController:
         self.base_smr_power = 0.001
         self.base_beta_global = 0.001
         
-        self.state_label = "[NEURO-STEERING]"
+        self.state_label = "[RAW BETA DIRECT DRIVE]"
         self.is_veto_active = False
         self.is_pmbr_active = False
         self.has_confirmation = False
@@ -87,9 +112,10 @@ class BCIPhaseTopologyController:
         
         self.last_dir_x = 0.0
         self.last_dir_y = -1.0
+        self.last_tq = 0.0
         
-        self.inner_color = (255, 200, 0)
-        self.outer_color = (180, 180, 180)
+        self.inner_color = (200, 160, 0)
+        self.outer_color = (160, 160, 160)
         
         self.pac_ratio = 0.0
         self.smr_ratio = 0.0
@@ -97,8 +123,6 @@ class BCIPhaseTopologyController:
         self.fluid_viscosity = 1.0
         
         self.edge_ciPLV_120 = torch.zeros(120, device=DEVICE)
-        self.node_forces_16_x = torch.zeros(16, device=DEVICE)
-        self.node_forces_16_y = torch.zeros(16, device=DEVICE)
 
     def evaluate_phase_topology(self, eeg_c0_spectrum, freqs, edge_i, edge_j):
         if eeg_c0_spectrum is None or freqs is None:
@@ -112,11 +136,11 @@ class BCIPhaseTopologyController:
 
         spec_edges = eeg_c0_spectrum[edge_i, edge_j, :]
 
-        cx = torch.tensor(PIN_X_BASE, dtype=torch.float32, device=DEVICE)
-        cy = torch.tensor(PIN_Y_BASE, dtype=torch.float32, device=DEVICE)
-        dX_edges = cx[edge_i] - cx[edge_j]
-        dY_edges = cy[edge_i] - cy[edge_j]
-        dTQ_edges = (cx[edge_i] * cy[edge_j] - cy[edge_i] * cx[edge_j]) / 100.0
+        cx = cx_setup
+        cy = cy_setup
+        dX_edges = dX_edges_setup
+        dY_edges = dY_edges_setup
+        dTQ_edges = dTQ_edges_setup
 
         beta_ciPLV_120 = spec_edges[:, mask_beta].mean(dim=-1) if mask_beta.any() else torch.zeros(120, device=DEVICE)
 
@@ -138,19 +162,13 @@ class BCIPhaseTopologyController:
         self.edge_ciPLV_120 = effective_ciplv_120
 
         scale_firmware = 28.0 / 120.0
-        edge_vx_120 = effective_ciplv_120 * dX_edges * scale_firmware
-        edge_vy_120 = -effective_ciplv_120 * dY_edges * scale_firmware
         
-        # Clean torque extraction
+        edge_vx_120 = effective_ciplv_120 * dX_edges * scale_firmware
+        edge_vy_120 = effective_ciplv_120 * dY_edges * scale_firmware
+        
         edge_tq_120 = effective_ciplv_120 * dTQ_edges * scale_firmware
-        total_tq = torch.sum(edge_tq_120).item()
-
-        self.node_forces_16_x = torch.zeros(16, device=DEVICE)
-        self.node_forces_16_y = torch.zeros(16, device=DEVICE)
-        self.node_forces_16_x.scatter_add_(0, edge_i, edge_vx_120)
-        self.node_forces_16_x.scatter_add_(0, edge_j, -edge_vx_120)
-        self.node_forces_16_y.scatter_add_(0, edge_i, edge_vy_120)
-        self.node_forces_16_y.scatter_add_(0, edge_j, -edge_vy_120)
+        total_tq = torch.sum(edge_tq_120)
+        self.last_tq = total_tq.item()
 
         theta_ciPLV_cross = spec_edges[is_cross_pair][:, mask_theta].mean(dim=-1) if mask_theta.any() else torch.zeros(1, device=DEVICE)
         theta_div = torch.abs(theta_ciPLV_cross.mean()).item() if theta_ciPLV_cross.numel() > 0 else 0.0
@@ -188,11 +206,12 @@ class BCIPhaseTopologyController:
         self.has_confirmation = alpha_res > (self.base_alpha_res * 1.5)
         self.is_pmbr_active = beta_global > (self.base_beta_global * 1.6)
 
-        if self.is_veto_active and self.has_confirmation:
+        # UI Color and Status Label switches STRICTLY ONLY when feature toggles are enabled!
+        if self.is_veto_active and self.has_confirmation and (BCI_FEATURES[2] or BCI_FEATURES[7]):
             self.state_label = "[CONFIRMED ERROR (ERN + RewP)]"
             self.inner_color = (255, 0, 255) # Magenta
             self.outer_color = (120, 0, 120)
-        elif self.is_veto_active:
+        elif self.is_veto_active and BCI_FEATURES[2]:
             self.state_label = "[THETA ERN VETO]"
             self.inner_color = (255, 30, 50) # Red
             self.outer_color = (80, 40, 40)
@@ -200,23 +219,25 @@ class BCIPhaseTopologyController:
             self.state_label = "[PMBR TASK LOCK]"
             self.inner_color = (100, 100, 255) # Ice Blue
             self.outer_color = (50, 50, 100)
-        elif self.has_confirmation:
+        elif self.has_confirmation and BCI_FEATURES[7]:
             self.state_label = "[ALPHA REWP CONFIRM]"
             self.inner_color = (0, 255, 255) # Cyan
             self.outer_color = (50, 255, 100)
-        elif smr_power > (self.base_smr_power * 1.4):
+        elif smr_power > (self.base_smr_power * 1.4) and BCI_FEATURES[7]:
             self.state_label = "[SMR IDLE FOCUS]"
             self.inner_color = (255, 215, 0) # Gold
             self.outer_color = (150, 200, 255)
         else:
             if BCI_FEATURES.get("dry_mode", False):
                 self.state_label = "[DRY DIRECT KINEMATICS]"
+            elif not any(BCI_FEATURES.values()):
+                self.state_label = "[RAW BETA DIRECT DRIVE]"
             else:
                 self.state_label = "[NEURO-STEERING]"
             self.inner_color = (200, 160, 0)
             self.outer_color = (160, 160, 160)
 
-        return edge_vx_120, edge_vy_120, total_tq, theta_div, gamma_rot, self.is_veto_active
+        return edge_vx_120, edge_vy_120, total_tq.item(), theta_div, gamma_rot, self.is_veto_active
 
 
 bci_controller = BCIPhaseTopologyController()
@@ -227,31 +248,59 @@ def apply_manual_override(arena, dt, eeg_c0_spectrum, eeg_freqs, ai_assist, emit
         eeg_c0_spectrum, eeg_freqs, arena.edge_i, arena.edge_j
     )
 
-    player_mask = torch.zeros(arena.N, dtype=torch.bool, device=DEVICE)
-    if arena.N > 0:
-        player_mask[0] = getattr(arena.actors[0], 'is_player', False)
-
     p_angle = arena.actors[0].angle if hasattr(arena, 'actors') and len(arena.actors) > 0 else 0.0
-    world_x = -edge_vx_120 * 2.5
-    world_y = edge_vy_120 * 2.5
-    
-    world_tq = raw_tq * 2.0
 
-    bci_controller.ghost_magnitude = math.hypot(torch.sum(world_x).item(), torch.sum(world_y).item())
+    effective_ciplv_120 = bci_controller.edge_ciPLV_120
+
+    # Raw 3D spatial projection vector from 120 normalized EEG cross-coherences
+    raw_proj = torch.stack([
+        torch.sum(effective_ciplv_120 * dX_edges_setup),
+        torch.sum(effective_ciplv_120 * dY_edges_setup),
+        torch.sum(effective_ciplv_120 * dTQ_edges_setup)
+    ])
+
+    # Multiply by 3x3 Inverse Gram Matrix M^-1 for 100% pure decoupled intents
+    clean_intents = torch.matmul(M_INV_3X3, raw_proj)
+
+    clean_vx = clean_intents[0] # Pure horizontal translation (+1 = RIGHT, -1 = LEFT)
+    clean_vy = clean_intents[1] # Pure vertical translation (+1 = DOWN, -1 = UP)
+    clean_tq = clean_intents[2] # Pure turning torque (+1 = TURN RIGHT, -1 = TURN LEFT)
+
+    # Invert turning direction and set fast turning speed multiplier
+    omega_player = -clean_tq * 12.0
+
+    trans_gain = KINEMATICS_PHYSICS_CONFIG.get("TRANSLATION_GAIN", 2.5)
+
+    if CONTROL_ORIENTATION_MODE == 1:
+        # Mode 1 (Heading-Locked): Kept 100% intact and untouched
+        rel_angle = p_angle - math.pi / 2.0
+        rot_x = clean_vx * math.cos(rel_angle) - clean_vy * math.sin(rel_angle)
+        rot_y = clean_vx * math.sin(rel_angle) + clean_vy * math.cos(rel_angle)
+        world_x = rot_x * trans_gain
+        world_y = rot_y * trans_gain
+    else:
+        # Mode 0 (Screen-Relative 2D): Inverted signs for horizontal and vertical axes
+        world_x = -clean_vx * trans_gain
+        world_y = -clean_vy * trans_gain
+
+    # RAW UNFILTERED INTENT VECTOR & GHOST ANGLE (for ERN / Neurofeedback visualization)
+    raw_intent_mag = torch.hypot(world_x, world_y).item()
+    if raw_intent_mag > 0.001:
+        bci_controller.ghost_angle = math.atan2(world_y.item(), world_x.item())
+        bci_controller.ghost_magnitude = raw_intent_mag
+    else:
+        bci_controller.ghost_magnitude = 0.0
 
     should_freeze = False
 
-    # === APPLY COMPOSABLE BCI FILTERS SEQUENTIALLY ===
     if BCI_FEATURES[7] and bci_controller.has_confirmation:
         vigor = torch.clamp(torch.tensor(bci_controller.smr_ratio), 1.0, 2.5).item()
         world_x *= vigor
         world_y *= vigor
-        world_tq *= vigor
 
     if BCI_FEATURES[4] and not BCI_FEATURES.get("dry_mode", False):
         world_x /= bci_controller.fluid_viscosity
         world_y /= bci_controller.fluid_viscosity
-        world_tq /= bci_controller.fluid_viscosity
 
     if BCI_FEATURES[3] and is_veto:
         err_nx = math.cos(arena.ghost_angle)
@@ -265,53 +314,26 @@ def apply_manual_override(arena, dt, eeg_c0_spectrum, eeg_freqs, ai_assist, emit
     if BCI_FEATURES[8] and bci_controller.is_pmbr_active:
         world_x *= 0.1
         world_y *= 0.1
-        world_tq *= 0.1
         should_freeze = True
 
     if BCI_FEATURES[6] and is_veto:
         arena.node_phases[0] += (torch.rand(16, device=DEVICE) - 0.5) * math.pi
 
-    # --- PHYSICAL SLIME ROTATION (PHYSICAL NODE DISPLACEMENT) ---
-    if abs(world_tq) > 0.0 and player_mask.any() and not ai_assist:
-        rot_angle = world_tq * dt * 3.5
-        cos_r = math.cos(rot_angle)
-        sin_r = math.sin(rot_angle)
-        
-        p_com = arena.node_pos[0].mean(dim=0)
-        local_p = arena.node_pos[0] - p_com.unsqueeze(0)
-        
-        rx = local_p[:, 0] * cos_r - local_p[:, 1] * sin_r
-        ry = local_p[:, 0] * sin_r + local_p[:, 1] * cos_r
-        
-        arena.node_pos[0, :, 0] = p_com[0] + rx
-        arena.node_pos[0, :, 1] = p_com[1] + ry
-
-    # --- TWIN-STICK HEADING & TRANSLATION LOGIC ---
-    if CONTROL_ORIENTATION_MODE == 1:
-        # Rotate translation inputs so 'UP' (-Y on screen) moves avatar forward along its facing direction
-        rot_offset = p_angle + math.pi / 2.0
-        c_a = math.cos(rot_offset)
-        s_a = math.sin(rot_offset)
-        
-        rx = world_x * c_a - world_y * s_a
-        ry = world_x * s_a + world_y * c_a
-        world_x, world_y = rx, ry
-
     if should_freeze:
-        world_tq = 0.0
         emit_dx[0] = 0.0
         emit_dy[0] = 0.0
         coupling_pull[0] *= 0.0
-        return False, emit_dx, emit_dy, p_angle, coupling_pull
+        return False, emit_dx, emit_dy, omega_player, p_angle, coupling_pull
 
-    edge_mags = torch.hypot(world_x, world_y) + 1e-8
-    global_mag = torch.sum(edge_mags).item()
+    global_mag = torch.hypot(world_x, world_y)
 
-    if global_mag > 0.0:
-        emit_dx[0] = world_x / edge_mags
-        emit_dy[0] = world_y / edge_mags
-        bci_controller.last_dir_x = torch.mean(emit_dx[0]).item()
-        bci_controller.last_dir_y = torch.mean(emit_dy[0]).item()
+    if global_mag > 0.001:
+        dir_x = world_x / global_mag
+        dir_y = world_y / global_mag
+        emit_dx[0] = dir_x.expand(120)
+        emit_dy[0] = dir_y.expand(120)
+        bci_controller.last_dir_x = dir_x.item()
+        bci_controller.last_dir_y = dir_y.item()
     else:
         emit_dx[0] = 0.0
         emit_dy[0] = 0.0
@@ -327,11 +349,11 @@ def apply_manual_override(arena, dt, eeg_c0_spectrum, eeg_freqs, ai_assist, emit
 
     manual_attack = (gamma_rot > bci_controller.base_gamma_rot * 1.5)
 
-    return manual_attack, emit_dx, emit_dy, p_angle, coupling_pull
+    return manual_attack, emit_dx, emit_dy, omega_player, p_angle, coupling_pull
 
 
 def inject_bci_jets(arena, dt, eeg_c0_spectrum, eeg_freqs, all_stencil_indices, all_body_stencil, STENCIL_GAUSS_WEIGHTS, normal_x, normal_y):
-    if (BCI_FEATURES[2] or BCI_FEATURES[8]) and (bci_controller.is_veto_active or bci_controller.is_pmbr_active):
+    if (BCI_FEATURES[2] and bci_controller.is_veto_active) or (BCI_FEATURES[8] and bci_controller.is_pmbr_active):
         return
         
     N = arena.N

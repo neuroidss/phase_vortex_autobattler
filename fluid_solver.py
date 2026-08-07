@@ -117,9 +117,11 @@ class SafeComplexLaminarFluidSolver:
         v_4d, _ = self._ensure_4d(v)
         
         block_mask = (wall_density > 0.4).float()
-        u_4d = u_4d * (1.0 - block_mask)
-        v_4d = v_4d * (1.0 - block_mask)
-        self.w = self.w * (1.0 - block_mask)
+        
+        # Soft partial-slip boundary dampening along walls rather than hard zeroing tangential flow
+        u_4d = u_4d * (1.0 - block_mask * 0.8)
+        v_4d = v_4d * (1.0 - block_mask * 0.8)
+        self.w = self.w * (1.0 - block_mask * 0.8)
         
         u_pad = F.pad(u_4d, (1, 1, 1, 1), mode='replicate')
         v_pad = F.pad(v_4d, (1, 1, 1, 1), mode='replicate')
@@ -133,4 +135,4 @@ class SafeComplexLaminarFluidSolver:
         p_pad = F.pad(p, (1, 1, 1, 1), mode='replicate')
         u_4d -= 0.5 * (p_pad[..., 1:-1, 2:] - p_pad[..., 1:-1, :-2])
         v_4d -= 0.5 * (p_pad[..., 2:, 1:-1] - p_pad[..., :-2, 1:-1])
-        return self._restore_dim(u_4d * (1.0 - block_mask), orig_dim), self._restore_dim(v_4d * (1.0 - block_mask), orig_dim)
+        return self._restore_dim(u_4d * (1.0 - block_mask * 0.8), orig_dim), self._restore_dim(v_4d * (1.0 - block_mask * 0.8), orig_dim)

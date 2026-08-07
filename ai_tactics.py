@@ -4,7 +4,8 @@ import torch
 import torch.nn.functional as F
 from config import (
     WEAPON_CONFIGS, COMBAT_BALANCE_CONFIG, CREATURE_CONFIGS,
-    L_SUP, L_DEEP, B_HGAM, B_THETA, B_BETA, B_ALPHA, ARENA_WIDTH, HEIGHT, COMPUTE_RES, DEVICE
+    L_SUP, L_DEEP, B_HGAM, B_THETA, B_BETA, B_ALPHA, ARENA_WIDTH, HEIGHT, COMPUTE_RES, DEVICE,
+    KINEMATICS_PHYSICS_CONFIG
 )
 
 from tactics_math import WEAPON_SIG, DX_STENCIL, DY_STENCIL, FLAT_STENCIL_OFFSETS, STENCIL_GAUSS_WEIGHTS, get_global_gradients
@@ -125,44 +126,68 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
 
     manual_attack = False
     player_angle = 0.0
+    omega_player = torch.tensor(0.0, device=DEVICE)
     if player_mask.any() and eeg_c0_spectrum is not None and eeg_freqs is not None:
-        manual_attack, emit_dx, emit_dy, player_angle, coupling_pull = apply_manual_override(
+        manual_attack, emit_dx, emit_dy, omega_player, player_angle, coupling_pull = apply_manual_override(
             arena, dt, eeg_c0_spectrum, eeg_freqs, ai_assist, emit_dx, emit_dy, phase_diff, coupling_pull
         )
 
+    # Accumulate player avatar facing angle
+    if player_mask.any() and not ai_assist and abs(omega_player.item()) > 0.001:
+        arena.actors[0].angle += omega_player.item() * dt
+
+    p_rot_angle = arena.actors[0].angle if player_mask.any() else 0.0
+
     # === FEATURE [F] DRY KINEMATICS OVERRIDE ===
     if BCI_FEATURES.get("dry_mode", False):
-        # Erase fluid drift globally
         arena.u.fill_(0.0)
         arena.v.fill_(0.0)
-        
-        if player_mask.any() and not ai_assist:
-            stick_mag = min(1.0, bci_controller.ghost_magnitude / 15.0)
-            
-            should_freeze_dry = False
-            if BCI_FEATURES[2] and bci_controller.is_veto_active: should_freeze_dry = True
-            if BCI_FEATURES[5] and bci_controller.phase_entropy > 0.82: should_freeze_dry = True
-            if BCI_FEATURES[8] and bci_controller.is_pmbr_active: should_freeze_dry = True
-            
-            if not should_freeze_dry:
-                rigid_dx = bci_controller.last_dir_x * stick_mag
-                rigid_dy = bci_controller.last_dir_y * stick_mag
-                
-                c_speed = CREATURE_CONFIGS.get(arena.actors[0].creature, {}).get("speed_mult", 1.0) * 350.0
-                
-                vigor = 1.0
-                if BCI_FEATURES[7] and bci_controller.has_confirmation:
-                    vigor = max(1.0, bci_controller.smr_ratio)
-                    
-                arena.node_pos[0, :, 0] += rigid_dx * c_speed * vigor * dt
-                arena.node_pos[0, :, 1] += rigid_dy * c_speed * vigor * dt
-            
-            emit_dx[0] = 0.0
-            emit_dy[0] = 0.0
 
-    # === PROCRUSTES AUTO-ASSIGNED VORTEX TEMPLATE REALIGNMENT (Feature 1) ===
+        if player_mask.any() and not ai_assist:
+            c_speed = CREATURE_CONFIGS.get(arena.actors[0].creature, {}).get("speed_mult", 1.0) * KINEMATICS_PHYSICS_CONFIG.get("DRY_MODE_SPEED", 220.0)
+            
+            com = arena.node_pos[0].mean(dim=0, keepdim=True)
+            
+            # Direct Angular Rotation around Center of Mass
+            cos_a = math.cos(p_rot_angle)
+            sin_a = math.sin(p_rot_angle)
+            rot_x = arena.IDEAL_SHAPE_CACHE[:, 0] * cos_a - arena.IDEAL_SHAPE_CACHE[:, 1] * sin_a
+            rot_y = arena.IDEAL_SHAPE_CACHE[:, 0] * sin_a + arena.IDEAL_SHAPE_CACHE[:, 1] * cos_a
+            rot_nodes = torch.stack([rot_x, rot_y], dim=-1)
+
+            # Intended Linear Translation
+            shift_x = emit_dx[0, 0] * c_speed * dt
+            shift_y = emit_dy[0, 0] * c_speed * dt
+
+            # 2-Axis Rigid Grid Wall Sliding Collision Check
+            test_com_x = com + torch.stack([shift_x, torch.tensor(0.0, device=DEVICE)], dim=-1)
+            test_pos_x = test_com_x + rot_nodes
+            gx_x = ((test_pos_x[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
+            gy_x = ((test_pos_x[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
+            if (arena.static_walls[0, 0, gy_x, gx_x] > 0.3).any():
+                shift_x = torch.tensor(0.0, device=DEVICE)
+
+            test_com_y = com + torch.stack([torch.tensor(0.0, device=DEVICE), shift_y], dim=-1)
+            test_pos_y = test_com_y + rot_nodes
+            gx_y = ((test_pos_y[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
+            gy_y = ((test_pos_y[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
+            if (arena.static_walls[0, 0, gy_y, gx_y] > 0.3).any():
+                shift_y = torch.tensor(0.0, device=DEVICE)
+
+            new_com = com + torch.stack([shift_x, shift_y], dim=-1)
+            arena.node_pos[0] = new_com + rot_nodes
+    else:
+        # Wet Mode: Rotate player softbody node template around center of mass
+        if player_mask.any() and not ai_assist:
+            com = arena.node_pos[0].mean(dim=0, keepdim=True)
+            cos_a = math.cos(p_rot_angle)
+            sin_a = math.sin(p_rot_angle)
+            rot_x = arena.IDEAL_SHAPE_CACHE[:, 0] * cos_a - arena.IDEAL_SHAPE_CACHE[:, 1] * sin_a
+            rot_y = arena.IDEAL_SHAPE_CACHE[:, 0] * sin_a + arena.IDEAL_SHAPE_CACHE[:, 1] * cos_a
+            arena.node_pos[0] = com + torch.stack([rot_x, rot_y], dim=-1)
+
     local_pos_p = arena.node_pos[0] - com_flat[0].unsqueeze(0)
-    cross_cov_p = torch.sum(arena.IDEAL_SHAPE_CACHE[:, 1] * local_pos_p[:, 0] - arena.IDEAL_SHAPE_CACHE[:, 0] * local_pos_p[:, 1])
+    cross_cov_p = torch.sum(arena.IDEAL_SHAPE_CACHE[:, 0] * local_pos_p[:, 1] - arena.IDEAL_SHAPE_CACHE[:, 1] * local_pos_p[:, 0])
     dot_cov_p   = torch.sum(arena.IDEAL_SHAPE_CACHE[:, 0] * local_pos_p[:, 0] + arena.IDEAL_SHAPE_CACHE[:, 1] * local_pos_p[:, 1]) + 1e-5
     auto_spin_angle = torch.atan2(cross_cov_p, dot_cov_p).item()
 
@@ -192,10 +217,11 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
 
     edge_sync = torch.cos(arena.node_phases[:, arena.edge_j] - arena.node_phases[:, arena.edge_i])
 
-    # === 120-DoF UN-COLLAPSED LOCAL KINEMATIC NODE DISPLACEMENT ===
-    if valid_mask.any():
+    # === 120-EDGE UN-COLLAPSED LOCAL KINEMATIC DISPLACEMENT (FLUID MODE) ===
+    node_impulse_gain = KINEMATICS_PHYSICS_CONFIG.get("NODE_IMPULSE_GAIN", 0.0)
+    if valid_mask.any() and node_impulse_gain > 0.0 and not BCI_FEATURES.get("dry_mode", False):
         c_speeds = torch.tensor([
-            CREATURE_CONFIGS.get(a.creature, {}).get("speed_mult", 1.0) * 110.0 
+            CREATURE_CONFIGS.get(a.creature, {}).get("speed_mult", 1.0) * KINEMATICS_PHYSICS_CONFIG.get("BASE_SWIM_SPEED", 180.0) 
             for a in arena.actors
         ], device=DEVICE).unsqueeze(1)
         
@@ -205,13 +231,16 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
         node_move_x = torch.zeros((N, 16), device=DEVICE)
         node_move_y = torch.zeros((N, 16), device=DEVICE)
         
-        edge_impulse_x = emit_dx * c_speeds * speed_boost * dt * 0.1
-        edge_impulse_y = emit_dy * c_speeds * speed_boost * dt * 0.1
+        edge_impulse_x = emit_dx * c_speeds * speed_boost * dt * node_impulse_gain
+        edge_impulse_y = emit_dy * c_speeds * speed_boost * dt * node_impulse_gain
         
         node_move_x.scatter_add_(1, edge_i_exp, edge_impulse_x)
-        node_move_x.scatter_add_(1, edge_i_exp, -edge_impulse_x)
+        node_move_x.scatter_add_(1, edge_j_exp, edge_impulse_x)
         node_move_y.scatter_add_(1, edge_i_exp, edge_impulse_y)
-        node_move_y.scatter_add_(1, edge_i_exp, -edge_impulse_y)
+        node_move_y.scatter_add_(1, edge_j_exp, edge_impulse_y)
+        
+        node_move_x /= 30.0
+        node_move_y /= 30.0
         
         arena.node_pos += torch.stack([node_move_x, node_move_y], dim=-1)
 
@@ -221,8 +250,8 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
     if player_mask.any() and not ai_assist and (emit_dx[0] == 0.0).all():
         active_edge_thrust[0] = 0.0
 
-    edge_jet_x = emit_dx * active_edge_thrust * 65.0 * dt
-    edge_jet_y = emit_dy * active_edge_thrust * 65.0 * dt
+    edge_jet_x = emit_dx * active_edge_thrust * KINEMATICS_PHYSICS_CONFIG.get("EDGE_JET_THRUST", 65.0) * dt
+    edge_jet_y = emit_dy * active_edge_thrust * KINEMATICS_PHYSICS_CONFIG.get("EDGE_JET_THRUST", 65.0) * dt
     
     node_thrust_x = torch.zeros((N, 16), device=DEVICE)
     node_thrust_y = torch.zeros((N, 16), device=DEVICE)
