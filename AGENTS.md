@@ -9,6 +9,10 @@
 - Neurofeedback MUST have 0 milliseconds of artificial delay.
 - The interface must react instantaneously to the raw thoughts/inputs. If there is noise, let the noise show, but never obscure the user's control with game-engine smoothing or camera inertia. 
 
+# NO DEADZONES OR ZERO-CENSORSHIP (CRITICAL)
+- **STRICTLY FORBIDDEN**: Under any circumstances, do NOT add deadzones, zero-point thresholds, zero-clamping, or any form of artificial signal cutting that treats 0.0 as a privileged value.
+- The control space is a continuous bipolar continuum from -1.0 to +1.0. All neural and control signals must pass seamlessly through zero without threshold cuts or deadzone gates.
+
 # Interaction Constraints
 - Do not artificially manipulate elements when the user has input explicitly mapped. "Pill" (the pill/ball) must not pulse or move on its own with a sine wave (`Math.sin(time)`) if the user is supposed to control it.
 - If the mind is idle and outputting `0`, the element MUST BE STILL.
@@ -29,4 +33,3 @@
 
 # Axis & Sign Constraints
 - **CRITICAL**: NEVER REMOVE THE SIGN from axes (e.g., do not use `Math.abs` to create half-axes where 0..1 is magnitude). It is **FORBIDDEN** to create half-axes, because half-axes destroy the phase/polarity mappings needed for coherence, which relies on full bipolar (-1 to 1) vectors. Always preserve the original sign so the physics and audio mappings can utilize the full `-1 to +1` continuous space correctly.
-

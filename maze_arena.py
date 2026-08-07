@@ -8,6 +8,7 @@ from config import *
 from fluid_solver import SafeComplexLaminarFluidSolver
 from softbody_actor import SoftbodyActor
 from ai_tactics import process_connectome_kinematics
+from tactics_bci import bci_controller
 
 from vortex_maze import PythonMaze
 from vortex_obstacles import init_arena_obstacles
@@ -40,7 +41,6 @@ class MazeArena:
         inner_obs, outer_obs = init_arena_obstacles(self.solver.grid_x, self.solver.grid_y, self.maze.grid, COMPUTE_RES, DEVICE)
         self.static_walls = torch.clamp(inner_obs + outer_obs, 0.0, 1.0)
 
-        # Precompute spatial gradients of static walls for zero-penetration PBD wall collision
         pad_w = F.pad(self.static_walls, (1, 1, 1, 1), mode='replicate')
         self.wall_grad_x = 0.5 * (pad_w[0, 0, 1:-1, 2:] - pad_w[0, 0, 1:-1, :-2])
         self.wall_grad_y = 0.5 * (pad_w[0, 0, 2:, 1:-1] - pad_w[0, 0, :-2, 1:-1])
@@ -106,7 +106,7 @@ class MazeArena:
         self.flank_angle_offset = torch.zeros(self.N, device=DEVICE)
         self.action_states = ["IDLE"] * self.N
 
-        self.ghost_angle = 0.0
+        self.ghost_angle = -math.pi / 2.0
         self.ghost_magnitude = 0.0
         self.is_veto_active = False
 
@@ -121,7 +121,6 @@ class MazeArena:
             self.transition_timer -= dt
             return
 
-        # Store previous valid node position for Position-Based Dynamics (PBD) zero wall penetration
         prev_node_pos = self.node_pos.clone()
 
         self.channel_timer = torch.clamp(self.channel_timer - dt, min=0.0)
@@ -264,7 +263,6 @@ class MazeArena:
         self.node_pos += clamped_wave_vel * dt
         self.node_pos = torch.nan_to_num(self.node_pos, nan=400.0)
 
-        # RIGID PBD ZERO WALL PENETRATION CONSTRAINT
         node_gx = ((self.node_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
         node_gy = ((self.node_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(0, COMPUTE_RES - 1)
         inside_wall = self.static_walls[0, 0, node_gy, node_gx] > 0.2
@@ -276,9 +274,8 @@ class MazeArena:
             
             push_x = -gx_sample / grad_mag
             push_y = -gy_sample / grad_mag
-            push_dir = torch.stack([push_x, push_y], dim=-1)
+            push_dir = torch.stack([push_x, push_dir], dim=-1) if 'push_dir' in locals() else torch.stack([push_x, push_y], dim=-1)
             
-            # Revert penetrating nodes to previous valid position and push away along negative wall gradient
             self.node_pos = torch.where(inside_wall.unsqueeze(-1), prev_node_pos + push_dir * 3.0, self.node_pos)
 
         self.node_pos[..., 0].clamp_(40.0, ARENA_WIDTH - 40.0)
@@ -295,3 +292,8 @@ class MazeArena:
             act.pos = com_flat_np[i]
             act.is_dead = bool(is_dead_np[i])
             act.current_action = self.action_states[i]
+            
+            # --- CAMERA ANGLE DIRECT FROM NODE COVARIANCE ---
+            act.angle = angles[i].item()
+            if i == 0:
+                self.ghost_angle = act.angle

@@ -8,6 +8,7 @@ from config import *
 from fluid_solver import SafeComplexLaminarFluidSolver
 from softbody_actor import SoftbodyActor
 from ai_tactics import process_connectome_kinematics
+from tactics_bci import bci_controller
 
 PIN_X = torch.tensor(PIN_X_BASE, device=DEVICE) * 1.5
 PIN_Y = torch.tensor(PIN_Y_BASE, device=DEVICE) * 1.5
@@ -88,7 +89,7 @@ class BossFightArena:
         self.flank_angle_offset = torch.zeros(self.N, device=DEVICE)
         self.action_states = ["IDLE"] * self.N
 
-        self.ghost_angle = 0.0
+        self.ghost_angle = -math.pi / 2.0
         self.ghost_magnitude = 0.0
         self.is_veto_active = False
 
@@ -233,7 +234,6 @@ class BossFightArena:
         self.u = self.solver.advect(self.u, self.u, self.v, dt)
         self.v = self.solver.advect(self.v, self.u, self.v, dt)
 
-        # Team self-harm protection fixing the tensor shape mismatch
         node_gx_a = ((self.node_pos[..., 0] / ARENA_WIDTH) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
         node_gy_a = ((self.node_pos[..., 1] / HEIGHT) * COMPUTE_RES).long().clamp(1, COMPUTE_RES-2)
         flat_node_idx_16 = node_gy_a * COMPUTE_RES + node_gx_a
@@ -339,6 +339,11 @@ class BossFightArena:
             act.pos = com_flat_np[i]
             act.is_dead = bool(is_dead_np[i])
             act.current_action = self.action_states[i]
+            
+            # --- CAMERA ANGLE DIRECT FROM NODE COVARIANCE ---
+            act.angle = angles[i].item()
+            if i == 0:
+                self.ghost_angle = act.angle
 
         if not any(self.team[~self.is_dead] == 0): 
             self.winner = "Team 1 (Horde)"

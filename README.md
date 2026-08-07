@@ -55,108 +55,85 @@ In biological cortical networks, motor navigation and error monitoring operate a
   └─> [ THETA (4-8Hz) ]   --> dACC Path Clock & ERN Error Veto Carrier
         └─> [ ALPHA (8-12Hz) ] --> ERD Sensorimotor Gate & RewP Confirmation
               └─> [ SMR (12-18Hz) ]  --> Calm Focus Readiness Ratio
-                    └─> [ BETA (18-36Hz) ]  --> Active Directional Intent Vector (dX, dY)
+                    └─> [ BETA (18-36Hz) ]  --> Active Directional Intent Vector (dX, dY, dTQ)
                           └─> [ GAMMA (60-90Hz) ] --> Local Assembly Micro-Bursts & Rotor
 ```
 
-### Lisman-Idiart / Miller Theta-Gamma Phase Sorting
-In Working Memory 2.0 (Lisman & Idiart, 1995; Miller et al., 2018), 4–8 Hz Theta acts as a temporal carrier wave for High-Gamma bursts:
-- **Theta Peak ($\cos \phi_\theta > 0$):** Carries **Future Intended Trajectory**. Gamma bursts aligned with the Theta peak amplify confirmed motor intent ($\vec{V}_{\text{future}}$).
-- **Theta Trough ($\cos \phi_\theta \le 0$):** Carries **Past Sensory Deviation / ERN Error**. Gamma bursts during the Theta trough trigger localized phase disruption and motor veto ($\vec{V}_{\text{past}}$).
+---
 
-### Multi-Band Intent Vector Sum
-Movement intent is computed as a weighted multi-band phase vector sum across all 120 electrode pairs:
-$$\vec{V}_{\text{intent}} = 0.15 \vec{V}_{\Delta} + 0.20 \vec{V}_{\Theta} + 0.15 \vec{V}_{\text{Mu}} + 0.35 \vec{V}_{\text{Beta}} + 0.15 \vec{V}_{\text{Gamma}}$$
+## 🎛️ 3. COMPOSABLE BCI CORRECTION LAYERS & NO-DEADZONE POLICY
+
+Unlike rigid single-mode switches, BCI layers in Exocortex are **fully composable toggles** (switchable dynamically via keys `1` through `9` and `F`). Multiple layers can be active simultaneously at zero latency:
+
+| Key | BCI Feature Layer | Mechanism & Biological Principle |
+| :---: | :--- | :--- |
+| **`[0]`** | **CLEAR ALL** | Resets to raw unfiltered Beta direct drive. |
+| **`[1]`** | **PROCRUSTES SPIN DECOUPLING** | Auto-rotates internal 16-node shape template to match physical node spin. |
+| **`[2]`** | **THETA ERN VETO FREEZE** | Freezes physical translation on dACC cross-ring Theta divergence error. |
+| **`[3]`** | **NULL-SPACE ORTHOGONAL GLIDE** | Projects intent vector onto null-space orthogonal to error axis (Kaufman et al. 2014). |
+| **`[4]`** | **NON-LINEAR VISCOSITY DAMPING** | Scales fluid viscosity proportionally to Error-Related Negativity ($\nu = 1 + 4 \cdot \text{Error}$). |
+| **`[5]`** | **SHANNON ENTROPY GATING** | Freezes movement when 120-edge phase distribution becomes chaotic ($H_{\text{norm}} > 0.82$). |
+| **`[6]`** | **KURAMOTO PHASE DESYNC** | Randomizes node phase angles on error, collapsing softbody physical thrust. |
+| **`[7]`** | **DOPAMINERGIC VIGOR (RewP)** | Accelerates movement speed ($1.5\times - 2.5\times$) on Alpha Reward Positivity confirmation. |
+| **`[8]`** | **BETA REBOUND (PMBR Lock)** | Post-Movement Beta Rebound locks movement upon task completion or intent reset. |
+| **`[9]`** | **SHARP PAC MANIFOLD** | Von Mises phase sorting filtering High-Gamma through narrow Theta phase windows. |
+| **`[F]`** | **DRY KINEMATICS OVERRIDE** | Bypasses Navier-Stokes fluid drift for direct rigid stick verification of raw BCI intent. |
+
+### ⛔ Zero-Deadzone & Un-Censored Neurofeedback Mandate
+To ensure pure, unfiltered neurofeedback training, zero (`0.0`) is treated as a continuous, unprivileged point on a seamless $[-1.0 \dots +1.0]$ bipolar continuum. Hard deadzones, zero-clamping thresholds, and input censorship are strictly forbidden across all processing layers.
 
 ---
 
-## 🎛️ 3. 10 REAL-TIME BCI CORRECTION PARADIGMS (LEVELS 0–9)
+## 📷 4. 3RD-PERSON HEADING-LOCKED CAMERA & TWIN-STICK NAVIGATION
 
-The engine provides 10 distinct, real-time BCI correction modes (switchable instantly via keys `0` through `9`):
+Pressing **`C`** or **`4`** toggles between **`SCREEN 2D`** (static overhead view) and **`HEADING-LOCKED`** (3rd-person camera follow mode).
 
-| Level | BCI Mode Name | Scientific Principle | Mechanism |
-| :---: | :--- | :--- | :--- |
-| **Lvl 0** | **RAW DIRECT DRIVE** | Unfiltered Direct BCI | Direct un-gated Beta vector drive for baseline control comparison. |
-| **Lvl 1** | **AUTO-ASSIGNED VORTEX TEMPLATE** | Procrustes Realignment | Rotates the virtual FreeEEG16 template to match current node spin angle ($\theta_{\text{rot}}$), allowing internal micro-vortices to spin freely while keeping 2D translation 100% screen-fixed and stable. |
-| **Lvl 2** | **THETA ERN RADIAL FREEZE** | ACC Binary Error Veto | Freezes physical translation when cross-ring Theta divergence exceeds threshold. |
-| **Lvl 3** | **NULL-SPACE ORTHOGONAL PROJECTION** | Motor Subspace Gating (Kaufman et al. 2014, *Nature*) | Projects the intent vector onto the null-space orthogonal to the error axis $\vec{E}$. The avatar slides smoothly along safe trajectories instead of freezing abruptly. |
-| **Lvl 4** | **PHASE VISCOSITY DAMPING** | Non-Linear Hydro-Damping | High Theta error scales non-linear fluid viscosity ($\nu = 1.0 + 4.0 \cdot \text{Error}$). Movement feels like pushing through heavy syrup. |
-| **Lvl 5** | **SHANNON PHASE ENTROPY GATING** | Info-Theoretic Uncertainty | Calculates Shannon Phase Entropy ($H = -\sum p_e \ln p_e$) across 120 edges. Gates movement when phase distribution is chaotic ($H_{\text{norm}} > 0.82$). |
-| **Lvl 6** | **KURAMOTO DESYNCHRONIZATION** | Softbody Phase Collapse | Randomizes 16 node phases ($\Delta \phi \sim \text{Uniform}(-\pi, \pi)$) on error, causing the softbody to collapse and physically lose hydrodynamic thrust. |
-| **Lvl 7** | **REWP ADAPTIVE K_AUTO FLOW** | Dopaminergic Gain Flow | Smoothly blends intent vectors based on RewP Alpha resonance ($K_{\text{auto}}$). |
-| **Lvl 8** | **120-DoF UN-COLLAPSED CONNECTOME** | 120 Independent Edges | Disables 2D vector collapsing. Each of the 120 electrode pairs independently scales its own spring rest-length and fluid jet vector. |
-| **Lvl 9** | **THETA-GAMMA PAC PHASE MANIFOLD** | Lisman-Idiart Phase Sorting | Sorts Gamma bursts into Future Intent (Theta Peak) vs Past Error (Theta Trough) for full-spectrum manifold navigation. |
+### 3rd-Person Physical Rotation Dynamics
+- **Physical Node Spin:** Rotating the right stick, mouse X, or `Q/E` keys directly applies rotational torque ($\text{world\_tq}$) to the **slime's physical 16 nodes**, spinning its body around its center of mass.
+- **Heading-Locked Translation:** Left stick UP (`vy < 0`) translates the slime forward along its physical heading ($\theta_{\text{player}}$), while Left stick RIGHT (`vx > 0`) executes a pure lateral strafe.
+- **Camera Follow:** `Camera2D` locks the avatar to the dead center of the screen `(400, 400)` and computes PyTorch `F.affine_grid` sampling matrices to rotate the surrounding world smoothly:
+  - Turning the slime **RIGHT** (clockwise) causes the surrounding labyrinth on screen to sweep **LEFT** (counter-clockwise), preserving 3rd-person visual realism.
 
 ---
 
-## 🎨 4. TOPOLOGICAL STRUCTURAL NEUROFEEDBACK & VISUALS
+## 🏗️ 5. MODULAR CODEBASE ARCHITECTURE
 
-To give the brain instant visual feedback of its internal error-monitoring networks ("learning to learn"), the Slime Avatar's 16-node connectome serves as a direct topological mirror:
+The codebase is split into modular components for maintainability:
 
 ```text
-               ( Outer Motor Ring: 12 Nodes )  <-- Green = Confirm, Amber = Rotor, Grey = Idle
-              /                                \
-             /      [ Inner ACC Hub: 4 Nodes ]  \  <-- Red = ERN Veto, Cyan = RewP, Gold = SMR
-            |                (  ●  )             |
-             \               /  │  \            /
-              \             /   │   \          /
-               (────────────    ▼    ─────────)
-                      [ 16-Node Tensor Starburst ]  <-- 120-DoF Un-collapsed Local Rays
+phase_vortex_autobattler/
+├── main.py              # Lightweight game loop orchestrator (~110 lines)
+├── camera.py            # Affine 2D Camera Transformer & Coordinate Rotator
+├── game_renderer.py     # PyTorch tensor grid sampling & Pygame UI HUD pipeline
+├── tactics_bci.py       # Composable 120-DoF BCI phase topology & feature toggles
+├── ai_tactics.py        # Connectome kinematics & physical node force projection
+├── input_manager.py     # Bipolar analog input mapper & raw spectrum generator
+├── boss_arena.py        # Multi-layer complex wave physics arena engine
+├── maze_arena.py        # Procedural labyrinth arena engine
+├── symbiotic_engine.py  # GPU ciPLV cross-coherence solver (Bruña et al. 2018)
+└── neuro_driver.py       # Multi-threaded BLE/LSL hardware ingestion driver
 ```
-
-1. **16-Node Tensor Starburst (Levels 7, 8, 9):** Replaces the single 2D laser with 16 independent directional force rays radiating from each vertex, showing the 120-dimensional force cloud.
-2. **Inner Ring Nodes (`ADC1_AIN5P`, `ADC1_AIN2P`, `ADC2_AIN2P`, `ADC2_AIN5P`):**
-   - **Crimson Red:** ERN Theta Error Veto active.
-   - **Cyan / Azure:** RewP Alpha Confirmation active.
-   - **Bright Gold:** SMR Focused Readiness active.
-3. **Outer Ring Nodes (12 Motor Pins):**
-   - **Emerald Green:** Active kinetic movement execution.
-   - **Amber Gold:** High-Gamma phase curl (trajectory re-planning rotor).
-4. **120 Connectome Spring Links:** Rendered in real-time with thickness and color proportional to each edge's individual $\text{ciPLV}_e$ phase locking value.
 
 ---
 
-## 🔬 5. PEER-REVIEWED SCIENTIFIC CITATIONS & DOIS
-
-Every mathematical transformation in this engine is grounded in peer-reviewed neuroscience literature:
+## 🔬 6. PEER-REVIEWED SCIENTIFIC CITATIONS & DOIS
 
 1. **Corrected Imaginary Phase Locking Value (ciPLV):**
-   Isolates genuine non-zero-lag synaptic phase-locking across 120 pogo-pin pairs while completely eliminating zero-lag volume conduction artifacts on 26 mm micro-arrays:
    $$\text{ciPLV}_{i,j}(f) = \frac{\text{Im}(\langle e^{-i(\phi_i(f,t) - \phi_j(f,t))} \rangle)}{\sqrt{1 - \text{Re}(\langle e^{-i(\phi_i(f,t) - \phi_j(f,t))} \rangle)^2}}$$
    > *Bruña, R., Maestú, F., & Pereda, E. (2018). Phase locking value revisited: teaching new tricks to an old dog. Journal of Neural Engineering, 15(5), 056011.* **[DOI: 10.1088/1741-2552/aacfe4](https://doi.org/10.1088/1741-2552/aacfe4)**
 
 2. **Null-Space Orthogonal Motor Control:**
-   Demonstrates that cortical motor preparation and error re-planning occur in a "Null-Space" orthogonal to movement execution, preventing premature muscle contraction:
-   > *Kaufman, M. T., Churchland, M. M., Ryu, S. I., & Shenoy, K. V. (2014). Cortical activity in the null space: permitting preparation without movement. Nature Neuroscience, 17(3), 440–448.* **[DOI: 10.1038/nn.3643](https://doi.org/10.1038/nn.3643)**
+   > *Kaufman, M. T., et al. (2014). Cortical activity in the null space: permitting preparation without movement. Nature Neuroscience, 17(3), 440–448.* **[DOI: 10.1038/nn.3643](https://doi.org/10.1038/nn.3643)**
 
-3. **Error-Related Negativity (ERN) & Theta Phase Reset:**
-   dACC performance monitoring generates rapid phase resets in the theta band (4–8 Hz) upon detecting mismatches between motor intent and target goals:
+3. **Working Memory 2.0 & Theta-Gamma PAC Phase Sorting:**
+   > *Miller, E. K., Lundqvist, M., & Bastos, A. M. (2018). Working Memory 2.0. Neuron, 100(2), 463–475.* **[DOI: 10.1016/j.neuron.2018.09.023](https://doi.org/10.1016/j.neuron.2018.09.023)**
+
+4. **Error-Related Negativity (ERN) & Theta Phase Reset:**
    > *Cavanagh, J. F., Cohen, M. X., & Allen, J. J. (2009). Prelude to and resolution of an error: EEG phase synchrony reveals cognitive control dynamics during action monitoring. NeuroImage, 45(4), 1168-1177.* **[DOI: 10.1016/j.neuroimage.2009.04.018](https://doi.org/10.1016/j.neuroimage.2009.04.018)**
-
-4. **Working Memory 2.0 & Theta-Gamma PAC Phase Sorting:**
-   Deep layer Alpha/Beta (8–30 Hz) provides top-down gating, while Theta-Gamma Phase-Amplitude Coupling sorts intended future plans (Theta Peak) from past error feedback (Theta Trough):
-   > *Miller, E. K., Lundqvist, M., & Bastos, A. M. (2018). Working Memory 2.0. Neuron, 100(2), 463–475.* **[DOI: 10.1016/j.neuron.2018.09.023](https://doi.org/10.1016/j.neuron.2018.09.023)**  
-   > *Lisman, J. E., & Idiart, M. A. (1995). Storage of 7 +/- 2 short-term memories in oscillatory subcycles. Science, 267(5203), 1512–1515.* **[DOI: 10.1126/science.7878473](https://doi.org/10.1126/science.7878473)**
-
-5. **Beta Oscillations in Voluntary Motor Control:**
-   Cortico-muscular coherence occurs predominantly in the Beta band (18–36 Hz) during voluntary force regulation and kinetic state hold:
-   > *Baker, S. N. (2007). Oscillatory interactions between sensorimotor cortex and the periphery. The Journal of Physiology, 580(2), 357–363.* **[DOI: 10.1113/jphysiol.2007.134833](https://doi.org/10.1113/jphysiol.2007.134833)**
-
-6. **Reward Positivity (RewP) & Reinforcement Learning:**
-   Dopaminergic confirmation signals enhance alpha/beta inter-ring resonance when actions align with internal intentions:
-   > *Holroyd, C. B., & Coles, M. G. (2002). The neural basis of human error processing: reinforcement learning, dopamine, and the error-related negativity. Psychological Review, 109(4), 679–709.* **[DOI: 10.1037/0033-295X.109.4.679](https://doi.org/10.1037/0033-295X.109.4.679)**
-
-7. **High-Gamma Phase Dynamics in Action Re-Planning:**
-   Intracranial studies demonstrate that local motor re-planning triggers high-gamma (60–90 Hz) phase dynamics in motor cortex within milliseconds:
-   > *Völker, A. C., et al. (2018). The dynamics of error processing in the human brain as reflected by high-gamma activity in noninvasive and intracranial EEG. Frontiers in Human Neuroscience, 12, 333.* **[DOI: 10.3389/fnhum.2018.00333](https://doi.org/10.3389/fnhum.2018.00333)**
-
-8. **Information-Theoretic Phase Entropy:**
-   Uses Shannon Entropy across multi-channel phase distributions to measure brain state synchronization vs. chaotic noise:
-   > *Tass, P., et al. (1998). Detection of n:m Phase Locking from Noisy Data: Application to Magnetoencephalography. Physical Review Letters, 81(15), 3291–3294.* **[DOI: 10.1103/PhysRevLett.81.3291](https://doi.org/10.1103/PhysRevLett.81.3291)**
 
 ---
 
-## 🛠️ 6. LAUNCHING THE ENGINE
+## 🛠️ 7. LAUNCHING THE ENGINE
 
 ### Installation
 ```bash
@@ -165,29 +142,21 @@ cd phase_vortex_autobattler
 pip install torch pygame numpy bleak pylsl
 ```
 
-### Running Locations
-
-#### 1. Labyrinth Cultivation Location (Procedural Navigation & Neurofeedback)
+### Running
 ```bash
 python main.py
-# Press 'M' to switch to Labyrinth Mode
-```
-
-#### 2. Campaign Boss Arena Location (Squad Battles & Boss Fights)
-```bash
-python main.py
-# Press 'B' to switch to Boss Arena Mode
 ```
 
 ### Controls & BCI Hotkeys
 * **M Key:** Load Procedural Labyrinth.
 * **B Key:** Load Campaign Boss Arena.
-* **C / 4 Key:** Toggle Camera Orientation (`Screen 2D` vs `Heading-Locked`).
-* **T Key:** Toggle BCI Confirmation Mode (`Smart Auto-Confirm` vs `Manual Trigger`).
-* **Keys 0–9:** Switch BCI Experimental Veto Levels (Lvl 0 Raw Beta to Lvl 9 Theta-Gamma PAC Manifold).
+* **C / 4 Key:** Toggle Camera Orientation (`SCREEN 2D` vs `HEADING-LOCKED`).
+* **Keys 1–9:** Toggle Composable BCI Layers (Veto, Null-Space, Viscosity, Vigor, PAC, etc.).
+* **F Key:** Toggle `[F] DRY KINEMATICS` (Zero Fluid Direct Drive).
+* **0 Key:** Clear all BCI layers to raw Beta drive.
 * **G / TAB Key:** Toggle Input Source (`Gamepad` vs `Real EEG`).
 * **R Key:** Reset current location.
-* **ESC Key:** Exit / Unlock mouse cursor.
+* **ESC Key:** Exit / Toggle Mouse Lock.
 
 ---
 

@@ -8,7 +8,7 @@ from config import (
 )
 
 from tactics_math import WEAPON_SIG, DX_STENCIL, DY_STENCIL, FLAT_STENCIL_OFFSETS, STENCIL_GAUSS_WEIGHTS, get_global_gradients
-from tactics_bci import apply_manual_override, inject_bci_jets, bci_controller, CURRENT_BCI_MODE
+from tactics_bci import apply_manual_override, inject_bci_jets, bci_controller, BCI_FEATURES
 
 def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=None, ai_assist=False):
     N = arena.N
@@ -130,14 +130,43 @@ def process_connectome_kinematics(arena, dt, eeg_c0_spectrum=None, eeg_freqs=Non
             arena, dt, eeg_c0_spectrum, eeg_freqs, ai_assist, emit_dx, emit_dy, phase_diff, coupling_pull
         )
 
-    # === PROCRUSTES AUTO-ASSIGNED VORTEX TEMPLATE REALIGNMENT (LEVEL 1) ===
+    # === FEATURE [F] DRY KINEMATICS OVERRIDE ===
+    if BCI_FEATURES.get("dry_mode", False):
+        # Erase fluid drift globally
+        arena.u.fill_(0.0)
+        arena.v.fill_(0.0)
+        
+        if player_mask.any() and not ai_assist:
+            stick_mag = min(1.0, bci_controller.ghost_magnitude / 15.0)
+            
+            should_freeze_dry = False
+            if BCI_FEATURES[2] and bci_controller.is_veto_active: should_freeze_dry = True
+            if BCI_FEATURES[5] and bci_controller.phase_entropy > 0.82: should_freeze_dry = True
+            if BCI_FEATURES[8] and bci_controller.is_pmbr_active: should_freeze_dry = True
+            
+            if not should_freeze_dry:
+                rigid_dx = bci_controller.last_dir_x * stick_mag
+                rigid_dy = bci_controller.last_dir_y * stick_mag
+                
+                c_speed = CREATURE_CONFIGS.get(arena.actors[0].creature, {}).get("speed_mult", 1.0) * 350.0
+                
+                vigor = 1.0
+                if BCI_FEATURES[7] and bci_controller.has_confirmation:
+                    vigor = max(1.0, bci_controller.smr_ratio)
+                    
+                arena.node_pos[0, :, 0] += rigid_dx * c_speed * vigor * dt
+                arena.node_pos[0, :, 1] += rigid_dy * c_speed * vigor * dt
+            
+            emit_dx[0] = 0.0
+            emit_dy[0] = 0.0
+
+    # === PROCRUSTES AUTO-ASSIGNED VORTEX TEMPLATE REALIGNMENT (Feature 1) ===
     local_pos_p = arena.node_pos[0] - com_flat[0].unsqueeze(0)
     cross_cov_p = torch.sum(arena.IDEAL_SHAPE_CACHE[:, 1] * local_pos_p[:, 0] - arena.IDEAL_SHAPE_CACHE[:, 0] * local_pos_p[:, 1])
     dot_cov_p   = torch.sum(arena.IDEAL_SHAPE_CACHE[:, 0] * local_pos_p[:, 0] + arena.IDEAL_SHAPE_CACHE[:, 1] * local_pos_p[:, 1]) + 1e-5
     auto_spin_angle = torch.atan2(cross_cov_p, dot_cov_p).item()
 
-    if CURRENT_BCI_MODE == 1:
-        # In Level 1, auto-rotate ideal shape to match current spin angle so slime accepts rotational state!
+    if BCI_FEATURES[1]:
         c_a, s_a = math.cos(auto_spin_angle), math.sin(auto_spin_angle)
         rot_x = arena.IDEAL_SHAPE_CACHE[:, 0] * c_a - arena.IDEAL_SHAPE_CACHE[:, 1] * s_a
         rot_y = arena.IDEAL_SHAPE_CACHE[:, 0] * s_a + arena.IDEAL_SHAPE_CACHE[:, 1] * c_a
