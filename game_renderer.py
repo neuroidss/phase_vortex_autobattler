@@ -106,6 +106,25 @@ class GameRenderer:
             pygame.draw.circle(self.screen, laser_col, (lx_scr, ly_scr), 7)
             pygame.draw.circle(self.screen, (255, 255, 255), (lx_scr, ly_scr), 3)
 
+        # --- 5. FLOATING AVATAR NEUROFEEDBACK OVERLAY ---
+        if BCI_FEATURES.get("l", False) or BCI_FEATURES.get("v", False):
+            hud_dir = bci_controller.avatar_hud_dir
+            hud_pct = bci_controller.avatar_hud_sim_pct
+            is_locked = bci_controller.live_is_locked
+            best_dir = bci_controller.global_best_dir
+            best_pct = bci_controller.global_best_sim_pct
+            
+            hud_color = (0, 255, 100) if is_locked else (255, 50, 50)
+            status_tag = "LOCK" if is_locked else "SEEK"
+            
+            # Draw primary floating HUD text directly above avatar
+            txt_main = self.font_med.render(f"{hud_dir}: {hud_pct:.0f}% [{status_tag}]", True, hud_color)
+            self.screen.blit(txt_main, (scx - txt_main.get_width() // 2, scy - 38))
+            
+            # Draw global best matched pattern prediction directly below avatar
+            txt_match = self.font_small.render(f"Match: {best_dir} ({best_pct:.0f}%)", True, (0, 255, 200))
+            self.screen.blit(txt_match, (scx - txt_match.get_width() // 2, scy + 22))
+
     def draw_ui(self, arena, camera, clock, input_status_str, active_location, input_manager):
         status_color = bci_controller.inner_color
         mode_str = bci_controller.state_label
@@ -153,23 +172,61 @@ class GameRenderer:
             status = "[ON] " if is_on else "[OFF]"
             self.screen.blit(self.font_small.render(f"{status} {FEATURE_NAMES[feat_idx]}", True, col), (sidebar_x + 15, y_offset))
 
-        for extra_key in ["p", "k", "u", "dry_mode"]:
+        for extra_key in ["p", "k", "u", "v", "n", "l", "dry_mode"]:
             y_offset += 14
             is_on_extra = BCI_FEATURES.get(extra_key, False)
             col_extra = (0, 255, 100) if is_on_extra else (100, 100, 100)
             stat_extra = "[ON] " if is_on_extra else "[OFF]"
             self.screen.blit(self.font_small.render(f"{stat_extra} {FEATURE_NAMES[extra_key]}", True, col_extra), (sidebar_x + 15, y_offset))
 
-        self.screen.blit(self.font_med.render("--- CONTROLS ---", True, (0, 255, 200)), (sidebar_x + 15, 365))
-        self.screen.blit(self.font_small.render("Press [M]: Load Labyrinth", True, (255, 255, 0)), (sidebar_x + 15, 380))
-        self.screen.blit(self.font_small.render("Press [B]: Load Boss Arena", True, (255, 255, 0)), (sidebar_x + 15, 395))
-        self.screen.blit(self.font_small.render("Press [C]: Toggle Camera Mode", True, (255, 220, 0)), (sidebar_x + 15, 410))
-        self.screen.blit(self.font_small.render("Press [P/F1]: Adaptive Kappa PAC", True, (0, 255, 180)), (sidebar_x + 15, 425))
-        self.screen.blit(self.font_small.render("Press [K/F2]: Preferred Phase PAC", True, (0, 255, 180)), (sidebar_x + 15, 440))
-        self.screen.blit(self.font_small.render("Press [U/F3]: KL Modulation Gain", True, (0, 255, 180)), (sidebar_x + 15, 455))
-        self.screen.blit(self.font_small.render("Press [F/F4]: Dry Kinematics Mode", True, (255, 220, 0)), (sidebar_x + 15, 470))
-        self.screen.blit(self.font_small.render("Press [T]: Toggle Confirmation", True, (255, 100, 255)), (sidebar_x + 15, 485))
-        self.screen.blit(self.font_small.render("Press [TAB]: Toggle EEG / Gamepad", True, (255, 255, 255)), (sidebar_x + 15, 500))
+        # --- LIVE LEARNING DEBUG HUD ---
+        if BCI_FEATURES.get("l", False):
+            y_offset += 25
+            self.screen.blit(self.font_med.render("--- LIVE-LEARNING DEBUG ---", True, (255, 100, 0)), (sidebar_x + 15, y_offset))
+            y_offset += 15
+            dir_str = ["E", "NE", "N", "NW", "W", "SW", "S", "SE"][bci_controller.debug_ll_bin]
+            self.screen.blit(self.font_small.render(f"Target Intent Dir : {dir_str} [{bci_controller.debug_ll_bin}]", True, (255, 255, 100)), (sidebar_x + 15, y_offset))
+            y_offset += 15
+            self.screen.blit(self.font_small.render(f"Global Best Match : {bci_controller.global_best_dir} ({bci_controller.global_best_sim_pct:.1f}%)", True, (0, 255, 200)), (sidebar_x + 15, y_offset))
+            y_offset += 15
+            visits = bci_controller.learned_visits[bci_controller.debug_ll_bin].item()
+            visit_col = (0, 255, 0) if visits >= 1.0 else (255, 100, 100)
+            self.screen.blit(self.font_small.render(f"Anchor Visits     : {visits:.0f}", True, visit_col), (sidebar_x + 15, y_offset))
+            y_offset += 15
+            sim_col = (0, 255, 0) if bci_controller.live_is_locked else (255, 100, 100)
+            self.screen.blit(self.font_small.render(f"Intent Alignment  : {bci_controller.avatar_hud_sim_pct:.1f}%", True, sim_col), (sidebar_x + 15, y_offset))
+            y_offset += 15
+            lock_str = "LOCKED [MOVING]" if bci_controller.live_is_locked else "SEEKING [FROZEN]"
+            self.screen.blit(self.font_med.render(f"STATUS: {lock_str}", True, sim_col), (sidebar_x + 15, y_offset))
+
+        # --- BLOCKCHAIN DEBUG HUD ---
+        elif BCI_FEATURES.get("v", False):
+            y_offset += 25
+            self.screen.blit(self.font_med.render("--- BLOCKCHAIN DEBUG ---", True, (0, 255, 120)), (sidebar_x + 15, y_offset))
+            y_offset += 15
+            self.screen.blit(self.font_small.render(f"Spatial Shift Mag (Plan): {bci_controller.debug_sim_pf:.3f}", True, (200, 200, 200)), (sidebar_x + 15, y_offset))
+            y_offset += 15
+            self.screen.blit(self.font_small.render(f"Directional Match (Align): {bci_controller.debug_sim_fb:+.3f}", True, (200, 200, 200)), (sidebar_x + 15, y_offset))
+            y_offset += 15
+            self.screen.blit(self.font_small.render(f"Diff Score (Orthogonal): {bci_controller.debug_diff:.3f}", True, (255, 255, 100)), (sidebar_x + 15, y_offset))
+            y_offset += 15
+            self.screen.blit(self.font_small.render(f"Align Score (Beta): {bci_controller.debug_align:.3f}", True, (255, 255, 100)), (sidebar_x + 15, y_offset))
+            y_offset += 20
+            val_col = (0, 255, 0) if bci_controller.live_is_locked else (255, 50, 50)
+            lock_str = "LOCKED [MOVING]" if bci_controller.live_is_locked else "FROZEN [RED]"
+            self.screen.blit(self.font_med.render(f"STATUS: {lock_str}", True, val_col), (sidebar_x + 15, y_offset))
+
+        self.screen.blit(self.font_med.render("--- CONTROLS ---", True, (0, 255, 200)), (sidebar_x + 15, 560))
+        self.screen.blit(self.font_small.render("Press [M]: Load Labyrinth", True, (255, 255, 0)), (sidebar_x + 15, 575))
+        self.screen.blit(self.font_small.render("Press [B]: Load Boss Arena", True, (255, 255, 0)), (sidebar_x + 15, 590))
+        self.screen.blit(self.font_small.render("Press [C]: Toggle Camera Mode", True, (255, 220, 0)), (sidebar_x + 15, 605))
+        self.screen.blit(self.font_small.render("Press [P/F1]: Adaptive Kappa PAC", True, (0, 255, 180)), (sidebar_x + 15, 620))
+        self.screen.blit(self.font_small.render("Press [K/F2]: Preferred Phase PAC", True, (0, 255, 180)), (sidebar_x + 15, 635))
+        self.screen.blit(self.font_small.render("Press [U/F3]: KL Modulation Gain", True, (0, 255, 180)), (sidebar_x + 15, 650))
+        self.screen.blit(self.font_small.render("Press [V/F5]: Spatial Blockchain", True, (0, 255, 180)), (sidebar_x + 15, 665))
+        self.screen.blit(self.font_small.render("Press [N/F6]: Sigma Level (1 / 3)", True, (0, 255, 180)), (sidebar_x + 15, 680))
+        self.screen.blit(self.font_small.render("Press [L/F7]: Live-Learning Anchor", True, (0, 255, 180)), (sidebar_x + 15, 695))
+        self.screen.blit(self.font_small.render("Press [F/F4]: Dry Kinematics Mode", True, (255, 220, 0)), (sidebar_x + 15, 710))
 
         if arena.winner is not None:
             overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)

@@ -21,6 +21,18 @@ CAMERA_ZOOM = 1.0           # Camera zoom level
 AI_ASSIST_DEFAULT = False   # If False, 100% pure manual control. AI will NOT move or attack for the player.
 
 # ---------------------------------------------------------
+# BCI SIMILARITY & ADAPTIVE LEARNING CONFIGURATION
+# User-tunable thresholds for instant binding and pattern merging
+# ---------------------------------------------------------
+BCI_SIMILARITY_CONFIG = {
+    "LOCK_THRESHOLD": 0.60,       # Similarity required to lock and move (0.0 to 1.0)
+    "MERGE_THRESHOLD": 0.45,      # Similarity required to merge/reinforce an existing anchor
+    "REBIND_THRESHOLD": 0.25,     # Below this, instantly overwrite anchor with new brain pattern
+    "LEARNING_RATE": 0.15,        # Adaptation speed during pattern merging
+    "INSTANT_BOOTSTRAP": True,    # Instantly lock and move on 1st encounter with a direction
+}
+
+# ---------------------------------------------------------
 # KINEMATICS & CONNECTOME PHYSICS CONFIGURATION
 # Exposing all physics tuning constants in one central dictionary
 # ---------------------------------------------------------
@@ -64,6 +76,10 @@ DEFAULT_BCI_FEATURES = {
     "p": False, # ADAPTIVE_KAPPA_PAC (Dynamic von Mises concentration driven by SMR focus)
     "k": False, # PREFERRED_PHASE_PAC (Auto-calibrated phase mu_0 alignment)
     "u": False, # KL_DIVERGENCE_PAC (Kullback-Leibler Modulation Index gain gating)
+    "v": False, # PERIODIC_REPLAY_VALIDATION (Spatial Blockchain Protocol)
+    "n": False, # REPLAY_SIGMA_LEVEL (False: 3 Theta Cycles, True: 1 Theta Cycle)
+    "l": False, # LIVE-LEARNING (Adaptive Hebbian Auto-Calibration)
+    "dry_mode": DEFAULT_DRY_MODE
 }
 
 # CLI INPUT MODE PARSING

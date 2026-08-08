@@ -113,6 +113,9 @@ def main_gui():
                 elif key in (pygame.K_p, pygame.K_F1) or ch in ('p', 'з'): toggle_feature("p")
                 elif key in (pygame.K_k, pygame.K_F2) or ch in ('k', 'л'): toggle_feature("k")
                 elif key in (pygame.K_u, pygame.K_F3) or ch in ('u', 'г'): toggle_feature("u")
+                elif key in (pygame.K_v, pygame.K_F5) or ch in ('v', 'м'): toggle_feature("v")
+                elif key in (pygame.K_n, pygame.K_F6) or ch in ('n', 'т'): toggle_feature("n")
+                elif key in (pygame.K_l, pygame.K_F7) or ch in ('l', 'д'): toggle_feature("l")
                 elif key in (pygame.K_f, pygame.K_F4) or ch in ('f', 'а'): toggle_feature("dry_mode")
 
         eeg_c0_spectrum, eeg_freqs = None, None
